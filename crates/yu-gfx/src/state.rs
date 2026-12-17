@@ -560,6 +560,11 @@ pub struct GfxState {
     /// `WINDOW[NO=0 CAPTION=]` 是宿主动作;gfx 只负责保存窗口状态与
     /// `WINDOWINFO` 读回,真正的标题栏由宿主消费本字段。
     window_caption_update: Option<Vec<u8>>,
+    /// 主窗口 FULLSCREEN 的待上屏更新(宿主取走并切换原生窗口全屏/窗口化)。
+    ///
+    /// `WINDOW[NO=0 FULLSCREEN=0/1]` 是宿主动作;gfx 只负责保存窗口状态与
+    /// `WINDOWINFO` 读回,真正的窗口模式切换由宿主消费本字段完成。
+    window_fullscreen_update: Option<bool>,
     windows_cache: std::cell::RefCell<Option<(u64, Vec<WindowState>)>>,
     /// `diags` 投影缓存(按代次;`FrameStart` 清空与每次 `push_diag` 递增)。
     ///
@@ -869,6 +874,7 @@ impl GfxState {
             last_screen_capture: None,
             windows_rev: 0,
             window_caption_update: None,
+            window_fullscreen_update: None,
             windows_cache: std::cell::RefCell::new(None),
             diags_rev: 0,
             diags_cache: std::cell::RefCell::new(None),
@@ -3518,6 +3524,14 @@ impl GfxState {
         self.window_caption_update.take()
     }
 
+    /// 取走主窗口全屏模式的待上屏更新(宿主每帧消费一次)。
+    ///
+    /// 官方 `WINDOW[NO=0 FULLSCREEN=0/1]` 同时更新窗口状态和原生窗口模式;
+    /// 内核的 gfx 层只做前者,后者由桌面宿主用本方法消费(0=窗口化,1=全屏)。
+    pub fn take_window_fullscreen(&mut self) -> Option<bool> {
+        self.window_fullscreen_update.take()
+    }
+
     fn query_windowinfo(&self, args: &[ArgValue]) -> Result<Value, Diag> {
         let resolved = self.params.resolve("WINDOWINFO", args);
         let mut flags: BTreeMap<&str, i64> = BTreeMap::new();
@@ -4042,6 +4056,8 @@ impl GfxState {
         let mut wsy: Option<i64> = None;
         let mut minimized: Option<i64> = None;
         let mut close_mode: Option<i64> = None;
+        let mut fullscreen: Option<i64> = None;
+        let mut fullscreen_button: Option<i64> = None;
         // CAPTION 是字符串;先收集,循环结束后按最终 NO 应用。
         // 不能像旧实现那样在循环里用 `no.unwrap_or(0)` 立即写:
         // 参数按出现顺序遍历,`WINDOW[CAPTION=… NO=1]` 会写错窗口。
@@ -4086,22 +4102,10 @@ impl GfxState {
                     Value::Str(bytes) => caption = Some(bytes.clone()),
                     other => self.arg_type("WINDOW", name, "字符串", other),
                 },
-                "FULLSCREEN" => {
-                    if let Some(v) = int_arg(&r.value) {
-                        // silent-ok: 缺 NO = 主窗口 0(同 `WINDOWINFO`)
-                        if let Some(w) = self.windows.get_mut(&(no.unwrap_or(0) as u8)) {
-                            w.fullscreen = v;
-                        }
-                    }
-                }
-                "FULLSCREENBUTTON" => {
-                    if let Some(v) = int_arg(&r.value) {
-                        // silent-ok: 缺 NO = 主窗口 0(同 `WINDOWINFO`)
-                        if let Some(w) = self.windows.get_mut(&(no.unwrap_or(0) as u8)) {
-                            w.fullscreen_button = v;
-                        }
-                    }
-                }
+                // FULLSCREEN/FULLSCREENBUTTON 与 CAPTION 同理:先收集,
+                // 循环结束后按最终 NO 应用(参数顺序无关)。
+                "FULLSCREEN" => fullscreen = int_arg(&r.value),
+                "FULLSCREENBUTTON" => fullscreen_button = int_arg(&r.value),
                 // `MINIMIZE`(手册 `window/window.html`):最小化(=1)/通常化(=0)
                 // 的**切换动作**,不是"按钮开关"(那是 `MINMODE`)。
                 // 读回 = `WINDOWINFO[MINIMIZE]`(手册:是否最小化中)。
@@ -4255,6 +4259,12 @@ impl GfxState {
         if let Some(v) = close_mode {
             entry.close_mode = v;
         }
+        if let Some(v) = fullscreen {
+            entry.fullscreen = v;
+        }
+        if let Some(v) = fullscreen_button {
+            entry.fullscreen_button = v;
+        }
         // CAPTION 必须在最终 NO 确定后应用(参数顺序无关),并且窗口
         // 不存在时也要随 `or_insert_with` 一起创建;NO=0 的标题还要
         // 交给宿主更新原生标题栏。
@@ -4262,10 +4272,19 @@ impl GfxState {
         if let Some(bytes) = caption {
             entry.caption = bytes;
         }
+        // 主窗口的全屏请求交给宿主切换原生窗口模式。
+        let host_fullscreen = if no == 0 {
+            fullscreen.map(|v| v != 0)
+        } else {
+            None
+        };
         // 窗口状态只有这里与 `WINDOWEND` 会改;投影缓存按代次重建。
         self.windows_rev = self.windows_rev.wrapping_add(1);
         if let Some(bytes) = host_caption {
             self.window_caption_update = Some(bytes);
+        }
+        if let Some(fullscreen) = host_fullscreen {
+            self.window_fullscreen_update = Some(fullscreen);
         }
         if let Some(d) = pending {
             self.push_diag("WINDOW", d);

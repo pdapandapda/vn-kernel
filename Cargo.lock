@@ -4374,6 +4374,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
+ "fontdb",
  "log",
  "pollster",
  "wgpu",

@@ -411,6 +411,7 @@ fn usage() -> String {
     "用法: yu-cli run <project-root> --mode desktop [--entry NAME] [--data PATH]\n\
      \x20      [--backend wgpu|soft] [--title TEXT] [--width N] [--height N] [--fps N]\n\
      \x20      [--frames N] [--shot PNG] [--fullscreen] [--pixel] [--debug-ui]\n\
+     \x20      (F11 / Alt+Enter 游戏中切换全屏)\n\
      \x20      [--no-sound] [--reconcile] [--script case.json] [--save-root DIR]\n\
      \x20      [--log-file PATH] [--frame-stats CSV] [--profile-frames 1,4,340] [--pump-cap N]\n\
      \x20      [--spike-log PATH] [--spike-ms 20] [--max-step-ms N] [--fixed-step]\n\

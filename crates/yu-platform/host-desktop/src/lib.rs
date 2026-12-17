@@ -53,7 +53,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
 use yu_render_core::Surface;
@@ -924,25 +924,37 @@ fn content_rect(win_w: u32, win_h: u32, game_w: u32, game_h: u32) -> (f32, f32, 
     )
 }
 
-/// 调试面板字体。
+/// 调试面板 / DIALOG 模态字体。
 ///
-/// egui 0.37 的 `default_fonts` 不是默认特性(之前连 ASCII 都是方块);
-/// 这里再叠一份系统 CJK 字体,让日文/中文标题也能显示。
+/// egui 0.37 的 `default_fonts` 只有拉丁字形,之前只读 `C:/Windows/Fonts`
+/// 的几条路径:在 Linux/macOS 上一个都读不到,egui 窗口里的游戏 DIALOG 正文
+/// 与按钮、以及宿主自己的中文文案全部渲染成方块(2026-12-17 实测)。
+/// 现在改为用 fontdb 枚举系统字体,按简体中文字体家族优先挑一个;Windows
+/// 保留原来的固定路径作为首选,失败再走同样的枚举。
 fn install_debug_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
+    let mut chosen: Option<(Vec<u8>, u32, String)> = None;
     for path in [
         "C:/Windows/Fonts/Deng.ttf",
         "C:/Windows/Fonts/simhei.ttf",
         "C:/Windows/Fonts/NotoSansSC-VF.ttf",
         "C:/Windows/Fonts/msgothic.ttc",
     ] {
-        let Ok(bytes) = std::fs::read(path) else {
-            continue;
-        };
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                chosen = Some((bytes, 0, path.to_string()));
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+    if chosen.is_none() {
+        chosen = system_cjk_font();
+    }
+    if let Some((bytes, index, origin)) = chosen {
         let name = "cjk".to_string();
-        fonts
-            .font_data
-            .insert(name.clone(), egui::FontData::from_owned(bytes).into());
+        let data = egui::FontData::from_blob(std::sync::Arc::new(bytes), index);
+        fonts.font_data.insert(name.clone(), data.into());
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             fonts
                 .families
@@ -950,10 +962,74 @@ fn install_debug_fonts(ctx: &egui::Context) {
                 .or_default()
                 .insert(0, name.clone());
         }
-        host_line!("yu-desktop: debug UI font: {path}");
-        break;
+        host_line!("yu-desktop: UI font: {origin}");
+    } else {
+        log::warn!(
+            target: "yu-desktop",
+            "未找到可用的 CJK 系统字体,调试面板/DIALOG 可能显示方块"
+        );
     }
     ctx.set_fonts(fonts);
+}
+
+/// 用 fontdb 找一个带 CJK 字形的系统字体面(字节、面下标、来源描述)。
+///
+/// 优先简体中文字体家族;找不到再退日文字体(都能覆盖中日文汉字)。
+/// 字体集合(.ttc)按面下标选,如 NotoSansCJK-Regular.ttc 的 SC 面是 2。
+fn system_cjk_font() -> Option<(Vec<u8>, u32, String)> {
+    const PREFERRED: &[&str] = &[
+        "Noto Sans CJK SC",
+        "Noto Sans SC",
+        "Source Han Sans SC",
+        "Source Han Sans CN",
+        "Microsoft YaHei",
+        "PingFang SC",
+        "DengXian",
+        "SimHei",
+        "WenQuanYi Micro Hei",
+        "WenQuanYi Zen Hei",
+        "Noto Sans CJK JP",
+        "MS Gothic",
+        "Yu Gothic",
+        "Hiragino Sans",
+    ];
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    let mut best: Option<(usize, u16, fontdb::ID)> = None;
+    for face in db.faces() {
+        let Some(rank) = face
+            .families
+            .iter()
+            .filter_map(|(name, _)| PREFERRED.iter().position(|p| p.eq_ignore_ascii_case(name)))
+            .min()
+        else {
+            continue;
+        };
+        // 常规字重优先:越接近 400 越好;斜体/粗体让位。
+        let style_penalty = match face.style {
+            fontdb::Style::Normal => 0u16,
+            _ => 2000,
+        };
+        let weight_penalty = (face.weight.0 as i32 - 400).unsigned_abs() as u16;
+        let score = (rank, style_penalty + weight_penalty);
+        if best.map_or(true, |(br, bs, _)| score < (br, bs)) {
+            best = Some((score.0, score.1, face.id));
+        }
+    }
+    let (_, _, id) = best?;
+    let face = db.face(id)?;
+    let family = face
+        .families
+        .first()
+        .map(|(name, _)| name.clone())
+        .unwrap_or_default();
+    let source = match &face.source {
+        fontdb::Source::File(path) => path.display().to_string(),
+        _ => family.clone(),
+    };
+    db.with_face_data(id, |data, face_index| {
+        (data.to_vec(), face_index, format!("{source} (face {face_index}, {family})"))
+    })
 }
 
 struct App {
@@ -976,6 +1052,8 @@ struct App {
     held: std::collections::BTreeSet<String>,
     /// 已收到几次关闭请求(第二次强制退出,避免脚本不处理时窗口关不掉)。
     close_requests: u32,
+    /// 当前键盘修饰键状态(Alt+Enter 全屏切换需要)。
+    modifiers: ModifiersState,
     cursor_visible: Option<bool>,
     cursor_icon: Option<CursorIcon>,
     /// 最近一次“会唤醒光标”的鼠标输入(毫秒,相对 `started`)。
@@ -1000,6 +1078,10 @@ struct App {
     frame_rows: Vec<FrameRow>,
     /// 已发生但尚未被 tick 消费的真实输入事件(时间戳、类别、事件时逻辑帧)。
     pending_inputs: Vec<(Instant, &'static str, u64)>,
+    /// 玩家是否已产生真实输入(鼠标点击/滚轮/按键/脚本注入;不含光标移动)。
+    ///
+    /// 用于区分游戏启动期按存档 GSD 回放的窗口模式与玩家在设置里主动切换。
+    saw_user_input: bool,
     /// “输入时间戳 → 含该输入的帧完成绘制”的延迟样本
     /// `(毫秒, 生效跨越的逻辑帧数, 类别)`。
     input_latencies: Vec<(f64, u64, &'static str)>,
@@ -1149,6 +1231,7 @@ impl App {
             cursor: (0, 0),
             held: Default::default(),
             close_requests: 0,
+            modifiers: ModifiersState::empty(),
             cursor_visible: None,
             cursor_icon: None,
             last_mouse_activity_ms: 0,
@@ -1162,6 +1245,7 @@ impl App {
             last_frame_start: Instant::now(),
             frame_rows: Vec::new(),
             pending_inputs: Vec::new(),
+            saw_user_input: false,
             input_latencies: Vec::new(),
             profile_frames,
             spike_writer,
@@ -2271,6 +2355,9 @@ impl App {
     /// 真实输入事件入队(时间戳 + 当前已完成的逻辑帧);下一次 tick
     /// 消费后由 `flush_input_latency` 结算“事件 → 画完”的毫秒与逻辑帧差。
     fn note_input_event(&mut self, kind: &'static str) {
+        if kind != "cursor" {
+            self.saw_user_input = true;
+        }
         if self.pending_inputs.len() < PENDING_INPUT_CAP {
             self.pending_inputs
                 .push((Instant::now(), kind, self.engine.frame()));
@@ -2850,6 +2937,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => self.release_all(),
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::RedrawRequested => self.draw(event_loop),
             WindowEvent::CursorMoved { position, .. } => {
                 if !(egui_consumed
@@ -2911,6 +2999,21 @@ impl ApplicationHandler for App {
                 // 透传给游戏(引擎不把 F1 当调试键)。
                 if code == KeyCode::F1 && pressed && !event.repeat && self.opts.debug_ui {
                     self.show_debug = !self.show_debug;
+                    return;
+                }
+                // F11 / Alt+Enter:宿主全屏切换(游戏不消费这两个键)。
+                if pressed
+                    && !event.repeat
+                    && (code == KeyCode::F11
+                        || (code == KeyCode::Enter && self.modifiers.alt_key()))
+                {
+                    let fullscreen = window.fullscreen().is_none();
+                    window.set_fullscreen(if fullscreen {
+                        Some(Fullscreen::Borderless(None))
+                    } else {
+                        None
+                    });
+                    host_line!("yu-desktop: fullscreen={fullscreen} (F11 / Alt+Enter)");
                     return;
                 }
                 // 步进器快捷键:只在调试面板启用时归宿主,且不吃 repeat
@@ -3152,6 +3255,32 @@ impl ApplicationHandler for App {
                     log::info!(target: "yu-desktop", "window caption -> {title}");
                     if let Some(window) = self.window.as_ref() {
                         window.set_title(&title);
+                    }
+                }
+                // `WINDOW[NO=0 FULLSCREEN=0/1]` 的宿主动作:游戏内
+                // 「ウィンドウ / フルスクリーン」设置和启动时套用 GSD 都走
+                // 这条;只在状态确实变化时切窗口。
+                if let Some(fullscreen) = self.engine.take_window_fullscreen() {
+                    // `--fullscreen`:游戏在玩家有任何输入之前会按存档 GSD
+                    // 回放一次上次的窗口模式;这一条不覆盖显式的启动全屏,
+                    // 否则存档为「ウィンドウ」时刚全屏就会被改回窗口。玩家
+                    // 输入之后的设置切换照常生效。
+                    if self.opts.fullscreen && !self.saw_user_input && !fullscreen {
+                        host_line!(
+                            "yu-desktop: 忽略启动期 FULLSCREEN=false (--fullscreen)"
+                        );
+                    } else if let Some(window) = self.window.as_ref() {
+                        let current = window.fullscreen().is_some();
+                        if current != fullscreen {
+                            window.set_fullscreen(if fullscreen {
+                                Some(Fullscreen::Borderless(None))
+                            } else {
+                                None
+                            });
+                            host_line!(
+                                "yu-desktop: fullscreen={fullscreen} (game WINDOW FULLSCREEN)"
+                            );
+                        }
                     }
                 }
                 if stepped {

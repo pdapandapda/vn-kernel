@@ -136,7 +136,7 @@ root(空名) → S0(容器, vol=256, E=1)
 | 设置项 | 脚本动作 | 引擎命令 | 官方行为 | 内核状态 |
 |---|---|---|---|---|
 | 主/BGM/SE/VO/环境音量 | `es.SOUND.SETVOL` | `SOUND[VOLUME=]` × 层树 | 见 §1 | **fixed**(本轮) |
-| 画面模式(全屏) | `WINDOW[NO=0 FULLSCREEN=]` | WINDOW | 0/1 切换;MOVIE 播放中不可切 | 字段已存(`WINDOWINFO` 可读),宿主窗口切换属桌面宿主 |
+| 画面模式(全屏) | `WINDOW[NO=0 FULLSCREEN=]` | WINDOW | 0/1 切换;MOVIE 播放中不可切 | **fixed**(桌面宿主已接:gfx 存 `WindowState.fullscreen` 并递一次性 `take_window_fullscreen` → `host-desktop` 调 `set_fullscreen`;启动期按 GSD 回放也生效) |
 | ウィンドウを常に手前 | `WINDOW[NO=0 Z=]` | WINDOW | 手册 0..3:0=前面/1=常に手前/2=最背面/3=主窗后 | 字段已存(`WindowState.z`);桌面宿主未 `SetWindowPos(HWND_TOPMOST)` |
 | 非アクティブ時の動作設定(极性未取证) | `SYSTEM[BACKGROUNDEXEC=]` | SYSTEM | 进程策略,无脚本可见返回 | aligned-stub(域事件;宿主策略) |
 | スクリーンセーバー防止 | `SYSTEM[SCREENSAVER=]` | SYSTEM | 同上(`0x41b42c` 是屏保窗口创建,不是命令处理体) | aligned-stub |
@@ -190,7 +190,7 @@ root(空名) → S0(容器, vol=256, E=1)
 | 125 | 01..05 | SuperAutoPlayMode | 脚本 | 脚本侧 |
 | 131 | 01..04 | E-mote 揺れ量/スムース | `EMOTE` | deferred(master) |
 | 141 | 01 | 起動回数 | 脚本计数 | 脚本侧 |
-| 141 | 02 | 現在のスクリーンモード | `WINDOW[NO=0 FULLSCREEN=]` | 字段已实现;宿主切换未接 |
+| 141 | 02 | 現在のスクリーンモード | `WINDOW[NO=0 FULLSCREEN=]` | 已实现(桌面宿主按 `WINDOW FULLSCREEN` 切换原生窗口全屏/窗口化) |
 | 141 | 03 | 前回 GSD 保存時点の累計起動時間 | `@_OS_TIME(1)` | 已实现 |
 | 150 | 01/02 | 最後のセーブロード頁/セーブ番号 | 存档 UI | 脚本侧 |
 | 151 | 01..05 | クイックセーブ新規順 | 存档槽表 | 脚本侧 |

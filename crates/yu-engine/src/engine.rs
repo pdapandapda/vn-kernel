@@ -1662,6 +1662,17 @@ impl Engine {
         caption
     }
 
+    /// 取走脚本 `WINDOW[NO=0 FULLSCREEN=0/1]` 的待上屏全屏切换请求。
+    ///
+    /// 官方 `WINDOW` 的 FULLSCREEN 同时更新窗口状态和原生窗口模式;gfx 状态
+    /// 已由 [`yu_gfx::GfxState`] 保存,这里给宿主一个一次性取件口
+    /// (`true` = 全屏,`false` = 窗口化)。
+    pub fn take_window_fullscreen(&mut self) -> Option<bool> {
+        let state = self.state.clone()?;
+        let fullscreen = state.borrow_mut().take_window_fullscreen();
+        fullscreen
+    }
+
     /// 同 [`Self::take_window_caption`],按窗口标题的 CP932 语义解码成
     /// 宿主可直接 `set_title` 的字符串。UTF-8 优先(本地化构建),否则
     /// 按 CP932 lossy 解码。
