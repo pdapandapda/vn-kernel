@@ -188,6 +188,10 @@ YURIS_SO_ONLY=1 tools/android/build.sh  # 只出 so
 # 最小运行：游戏目录含 data.ypf 或 data/
 target/release/yu-cli run "<游戏目录>" --mode desktop
 
+# 简写：直接给游戏目录或 data.ypf 文件，默认就是桌面模式
+target/release/yu-cli "<游戏目录>"
+target/release/yu-cli "<游戏目录>/data.ypf"
+
 # Windows 桌面窗口
 target/release/yu-cli run "<project>" --mode desktop --backend wgpu --debug-ui
 

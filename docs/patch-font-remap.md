@@ -50,7 +50,9 @@
 
 `detect_patch_font(project)`:
 
-1. 在游戏根、开发布局的 `<root>/data/` 找 `hook.ini`(文件名大小写不敏感)。
+1. 在游戏根、开发布局的 `<root>/data/` 找 `hook.ini` 或带前缀的
+   `*hook.ini`(文件名大小写不敏感;如 `AsahinaMafuyu_hook.ini`;精确
+   `hook.ini` 优先)。
 2. 解析 `[FONT]` 段(段名/键名大小写不敏感,支持 `#`/`;` 注释、BOM、CRLF):
    - `FONTFILENAME` = 字体文件名(必填;空 = 不是字体补丁);
    - `FONTNAME` = 声明的 family(只进诊断;真实 family 以字体字节为准)。

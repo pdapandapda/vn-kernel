@@ -27,6 +27,9 @@ fn main() {
             std::process::exit(EXIT_FAIL);
         }
     }
+    // 便捷入口:首参不是子命令而是存在的路径(游戏目录 / data.ypf)时,
+    // 等价于 `run <path> --mode desktop`,用户不用再写子命令与模式。
+    expand_direct_run(&mut tokens);
     // `run --mode desktop` 由桌面模式自建 log 门面与共享 JSONL 写者:门面在
     // init 时接管桌面模式打开的文件(与内核 Diag 同一个 `JsonlFile`,
     // Q1 R4 单写者契约)。其余路径在此统一接管。
@@ -113,6 +116,35 @@ fn desktop_run(tokens: &[String]) -> bool {
         i += 1;
     }
     false
+}
+
+/// 首参不是已知子命令/选项而是存在的路径(游戏目录或 `.ypf` 数据包)时,
+/// 改写为 `run <path> [其余参数] --mode desktop`。显式写了 `--mode` 时
+/// 尊重用户取值(例如 `--mode headless`)。非路径首参仍走原来的未知子命令报错。
+fn expand_direct_run(tokens: &mut Vec<String>) {
+    let Some(first) = tokens.first().cloned() else {
+        return;
+    };
+    if first.starts_with('-')
+        || is_known_command(&first)
+        || matches!(first.as_str(), "help" | "version" | "-V" | "--version" | "-h" | "--help")
+    {
+        return;
+    }
+    if !std::path::Path::new(&first).exists() {
+        return;
+    }
+    let has_mode = tokens[1..]
+        .iter()
+        .any(|token| token == "--mode" || token.starts_with("--mode="));
+    let mut rewritten = Vec::with_capacity(tokens.len() + 2);
+    rewritten.push("run".to_string());
+    rewritten.extend(tokens.iter().cloned());
+    if !has_mode {
+        rewritten.push("--mode".to_string());
+        rewritten.push("desktop".to_string());
+    }
+    *tokens = rewritten;
 }
 
 fn dispatch(tokens: Vec<String>) -> CliResult<()> {
@@ -202,6 +234,7 @@ yu-cli · 桌面唯一入口(headless + --mode desktop)+ 本地服务 + 用例�
   yu-cli <command> [args...]     # 逐命令细节: yu-cli help <command>
                                  # 或就地: yu-cli <command> --help
   yu-cli run <project-root> [--mode headless|desktop] [...]
+  yu-cli <游戏目录|data.ypf> [...]  # 直接桌面模式(等价 run <path> --mode desktop)
   yu-cli serve <project-root> [--port 4173] [...]
   yu-cli dev <project-root>      # HMR 监督(改码重启,改 www 刷新)
   yu-cli case <project-root> --all | --case NAME [--update]
@@ -251,6 +284,7 @@ yu-cli run · 跑工程(缺省 headless;--mode desktop 开原生窗口)
 
 用法:
   yu-cli run <project-root> [--mode headless|desktop] [参数...]
+  yu-cli <游戏目录|data.ypf> [参数...]   # 简写:等价 run <path> --mode desktop
 
 共用参数(两种模式):
   --entry LABEL        入口标签(缺省 SYSTEM_START)
@@ -277,8 +311,8 @@ yu-cli run · 跑工程(缺省 headless;--mode desktop 开原生窗口)
                        .otc;相对路径按工程根,文件里的 Bold/Italic 照常解析;
                        引擎默认名/空名映射到它,游戏内选其它字体仍生效;
                        查不到 = 回退引擎默认 family)。
-                       补丁 hook.ini 的 FONTFILENAME 会自动加载并强制全部
-                       FONT 请求(FONTCHANGER 同型),无需本参数
+                       补丁 hook.ini / *hook.ini 的 FONTFILENAME 会自动加载并
+                       强制全部 FONT 请求(FONTCHANGER 同型),无需本参数
   --font-lock          配合 --font:恢复旧强制语义(忽略脚本/游戏内选择)
   --debug-mode on|off  @_DEBUGMODE 注入(缺省 off;desktop 缺省时亦读
                        环境变量 YURIS_DEBUG_MODE=1,DIV-L-001)

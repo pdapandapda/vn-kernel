@@ -1125,7 +1125,15 @@ pub(crate) fn detect_patch_font_in(root: &Path) -> Result<Option<PatchFont>, Fai
     }))
 }
 
-/// 在 `root` 与开发布局 `root/data` 下找 `hook.ini`(文件名大小写不敏感)。
+/// 文件名是否为补丁 hook 配置:大小写不敏感,`hook.ini` 或带前缀的
+/// `*hook.ini`(如 `AsahinaMafuyu_hook.ini`)。
+fn is_hook_ini_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "hook.ini" || lower.ends_with("hook.ini")
+}
+
+/// 在 `root` 与开发布局 `root/data` 下找补丁 hook 配置(精确 `hook.ini`
+/// 优先于带前缀的 `*hook.ini`;文件名大小写不敏感)。
 fn find_hook_ini(root: &Path) -> Option<PathBuf> {
     for dir in [root.to_path_buf(), root.join("data")] {
         let direct = dir.join("hook.ini");
@@ -1143,10 +1151,16 @@ fn find_hook_ini(root: &Path) -> Option<PathBuf> {
                     && path
                         .file_name()
                         .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.eq_ignore_ascii_case("hook.ini"))
+                        .is_some_and(is_hook_ini_name)
             })
             .collect();
-        hits.sort();
+        hits.sort_by_key(|path| {
+            let exact = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("hook.ini"));
+            (!exact, path.clone())
+        });
         if let Some(hit) = hits.into_iter().next() {
             return Some(hit);
         }
@@ -1452,6 +1466,20 @@ mod patch_font_tests {
         std::fs::write(root.join("fonts/qiandong.ttf"), b"font").unwrap();
         let font = detect_patch_font_in(&root).unwrap().unwrap();
         assert_eq!(font.path, root.join("fonts/qiandong.ttf"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_font_next_to_prefixed_hook_ini() {
+        // AsahinaMafuyu 系补丁:配置文件名带前缀,`[Font]` 段键名是 PascalCase。
+        let root = temp_root("prefixed-hook");
+        let ini = b"[General]\r\nEnableFontHook=1\r\n[Font]\r\nFontName=AsahinaMafuyu_cnjp\r\nFontFileName=AsahinaMafuyu_cnjp.ttf\r\n";
+        std::fs::write(root.join("AsahinaMafuyu_hook.ini"), ini).unwrap();
+        std::fs::write(root.join("AsahinaMafuyu_cnjp.ttf"), b"font").unwrap();
+        let font = detect_patch_font_in(&root).unwrap().unwrap();
+        assert_eq!(font.path, root.join("AsahinaMafuyu_cnjp.ttf"));
+        assert_eq!(font.declared_name.as_deref(), Some("AsahinaMafuyu_cnjp"));
+        assert!(font.force);
         let _ = std::fs::remove_dir_all(&root);
     }
 
