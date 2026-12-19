@@ -1021,16 +1021,56 @@ impl WgpuRenderer {
         let draw_calls = plan.draw_calls() as u64 + u64::from(scale.is_some());
         self.total_draw_calls += draw_calls;
 
-        let mut encoder = self
-            .ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("yu-backend-wgpu frame"),
-            });
-        if let Some(text_gpu) = &self.text_gpu {
-            text_gpu.encode(&plan.text_jobs, &mut encoder);
+        // 单次提交的 pass 数保护:Mali panvk/panthor 在单次提交包含大量
+        // pass 时触发 CS_FATAL CS_CONFIG_FAULT(0x40)导致设备丢失。实测本作
+        // 有存档的读档菜单一帧 228 个 pass:110 次纹理拷贝 + 110 次清屏 +
+        // 少量绘制;从该帧去掉 6 个 pass(多处位置均验证)即不再复现,去掉
+        // ≤5 个仍复现;空存档菜单该帧少 5 个 pass 也不复现,但同为 223 个
+        // pass 的其它组合仍复现(判据在驱动/固件侧,不在具体管线或像素)。
+        // 仅对 ARM Mali 的 Vulkan 路径把超大帧按 pass 边界拆成多次提交;
+        // 正常帧(十余个 pass)保持原来的单次提交。
+        const PANVK_PASS_CHUNK: usize = 128;
+        const PANVK_PASS_THRESHOLD: usize = 160;
+        let total_passes = plan.passes.len();
+        let split_passes = total_passes > PANVK_PASS_THRESHOLD
+            && self.ctx.backend == wgpu::Backend::Vulkan
+            && self.ctx.adapter_info.vendor == 0x13b5;
+        let mut encoder;
+        if split_passes {
+            let mut start = 0usize;
+            loop {
+                let end = (start + PANVK_PASS_CHUNK).min(total_passes);
+                let mut chunk = self
+                    .ctx
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("yu-backend-wgpu frame chunk"),
+                    });
+                if start == 0 {
+                    if let Some(text_gpu) = &self.text_gpu {
+                        text_gpu.encode(&plan.text_jobs, &mut chunk);
+                    }
+                }
+                self.encode_passes(&plan, &mut chunk, start..end)?;
+                start = end;
+                if start >= total_passes {
+                    encoder = chunk;
+                    break;
+                }
+                self.ctx.queue.submit(Some(chunk.finish()));
+            }
+        } else {
+            encoder = self
+                .ctx
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("yu-backend-wgpu frame"),
+                });
+            if let Some(text_gpu) = &self.text_gpu {
+                text_gpu.encode(&plan.text_jobs, &mut encoder);
+            }
+            self.encode_passes(&plan, &mut encoder, 0..total_passes)?;
         }
-        self.encode_passes(&plan, &mut encoder)?;
         // 呈现前把屏幕目标拷进 `screen_surface`：下一 tick 的
         // `COPY2 ID=:/W0/` 在命令时刻读到的就是这一帧的真实像素。
         // 与绘制同一次提交，不引入额外 submit。
@@ -1318,6 +1358,7 @@ impl WgpuRenderer {
         &mut self,
         plan: &passes::FramePlan,
         encoder: &mut wgpu::CommandEncoder,
+        range: std::ops::Range<usize>,
     ) -> Result<(), Diag> {
         let pipelines = &self.pipelines;
         let targets = &self.targets;
@@ -1335,7 +1376,9 @@ impl WgpuRenderer {
                 .or_else(|| gpu.get(id).map(|texture| &texture.texture))
                 .or_else(|| targets.texture_by_id(id))
         };
-        for pass in &plan.passes {
+        let start = range.start.min(plan.passes.len());
+        let end = range.end.min(plan.passes.len());
+        for pass in &plan.passes[start..end] {
             // 先清屏(池里复用的表面可能带旧内容;TRANSPARENT = 引擎空面)。
             for id in &pass.clear_targets {
                 let Some(view) = resolve_view(*id) else {
