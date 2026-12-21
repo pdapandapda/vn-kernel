@@ -1,0 +1,13 @@
+# 构建产物
+/build/
+kernels/lune/sdl3/*.o
+kernels/lune/sdl3/lune
+kernels/lune/sdl3/lune-debug
+kernels/lune/sdl3/liblune_kernel.so
+kernels/advhd/build/
+kernels/krkr/build-linux/
+kernels/krkr/third_party/plutovg/build/
+kernels/krkr/third_party/plutovg/prefix/
+*.o
+*.swp
+.workbuddy/
