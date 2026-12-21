@@ -18,7 +18,7 @@ VN_LIBDIR ?= $(PREFIX)/lib/vn-kernel
 
 KRKR_DIR   := $(ROOT)/kernels/krkr
 
-.PHONY: all kernels frontend lune advhd krkr clean install uninstall sync-upstream
+.PHONY: all kernels frontend lune advhd krkr krkr-exe clean install uninstall sync-upstream
 
 all: frontend kernels
 
@@ -56,6 +56,10 @@ $(LIBDIR)/libkrkr_kernel.so: $(ROOT)/scripts/build_krkr.sh $(ROOT)/include/vn_ke
 	bash $(ROOT)/scripts/build_krkr.sh
 	cp -f $(KRKR_DIR)/build-linux/libkrkr_kernel.so $@
 
+# 独立可执行版 krkr（不经过 vnrun）：kernels/krkr/build-linux-exe/krkrsdl3，旁带 Res/
+krkr-exe:
+	bash $(ROOT)/scripts/build_krkr.sh exe
+
 $(BINDIR) $(LIBDIR):
 	mkdir -p $@
 
@@ -82,4 +86,4 @@ uninstall:
 clean:
 	rm -rf $(BUILD)
 	$(MAKE) -C $(ROOT)/kernels/lune/sdl3 clean
-	rm -rf $(ROOT)/kernels/advhd/build $(KRKR_DIR)/build-linux $(KRKR_DIR)/third_party/plutovg/build
+	rm -rf $(ROOT)/kernels/advhd/build $(KRKR_DIR)/build-linux $(KRKR_DIR)/build-linux-exe $(KRKR_DIR)/third_party/plutovg/build

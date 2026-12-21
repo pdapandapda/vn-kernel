@@ -297,10 +297,9 @@ if(ANDROID)
     target_link_libraries(${PROJECT_NAME} PRIVATE android mediandk)
 elseif(LINUX)
     target_link_libraries(${PROJECT_NAME} PRIVATE GL)
-    if(BUILD_SHARED_KERNEL)
-        # 合并仓库：优先加载发行版 SDL3（/usr/local/lib 下同名旧 libSDL3.so.0 无渲染支持）
-        target_link_options(${PROJECT_NAME} PRIVATE "-Wl,-rpath,/usr/lib/aarch64-linux-gnu")
-    endif()
+    # 合并仓库：优先加载发行版 SDL3（/usr/local/lib 下同名旧 libSDL3.so.0 无渲染支持）；
+    # 共享库与独立可执行文件都需要。
+    target_link_options(${PROJECT_NAME} PRIVATE "-Wl,-rpath,/usr/lib/aarch64-linux-gnu")
 elseif(WINDOWS)
     # System video player (Media Foundation)
     target_link_libraries(${PROJECT_NAME} PRIVATE mfplat mfuuid mfreadwrite)

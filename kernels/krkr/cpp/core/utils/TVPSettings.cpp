@@ -1,4 +1,7 @@
 #include "tjsCommHead.h"
+#if defined(_KRKRSDL3_LINUX)
+#include <unistd.h>
+#endif
 #include "TVPSettings.h"
 
 #include "TVPWindow.h"
@@ -285,7 +288,23 @@ static ttstr TVPGetSaveDirArgument(int argc, char* argv[])
 bool TVPParseArguments(int argc, char* argv[])
 {
     // exeName
+#if defined(_KRKRSDL3_LINUX)
+    // 合并仓库适配：用 /proc/self/exe 的真实路径，避免以相对路径启动时
+    // TVPNativeExeDir 为空（随后拼接 Res/ 报 Not supported media type ""）。
+    {
+        char exe_path_buf[4096];
+        ssize_t exe_path_len = readlink("/proc/self/exe", exe_path_buf, sizeof(exe_path_buf) - 1);
+        if (exe_path_len > 0)
+        {
+            exe_path_buf[exe_path_len] = '\0';
+            TVPNativeExeName = ttstr(exe_path_buf);
+        }
+        else
+            TVPNativeExeName = argv[0];
+    }
+#else
     TVPNativeExeName = argv[0];
+#endif
     TVPNativeExeDir = TVPExtractStoragePath(TVPNativeExeName);
     TVPAddImportantLog(TVPFormatMessage("(info) Exe path : %1", TVPNativeExeName));
     // datas

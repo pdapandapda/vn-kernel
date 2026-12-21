@@ -17,7 +17,7 @@ frontend/vnrun.c          统一前端：引擎识别、路径归一化、dlopen
 kernels/lune/             lune-emu 源码 + sdl3/kernel_entry.c（动态库入口）
 kernels/advhd/            advhd-emu 源码 + src/kernel_entry.cpp（动态库入口）
 kernels/krkr/             krkrsdl3 构建工程与 cpp/ 内核源码 + cpp/kernel/krkr_kernel_entry.cpp
-scripts/build_krkr.sh     krkr 内核的 Linux 构建脚本（系统依赖适配）
+scripts/build_krkr.sh     krkr 内核的 Linux 构建脚本（shared / exe / both，系统依赖适配）
 scripts/sync_upstream.sh  从 GitHub 拉取三个仓库的上游更新（git subtree pull）
 build/bin/vnrun           构建产物：统一前端（旁边带 Res/ 资源目录）
 build/lib/lib*_kernel.so  构建产物：三个内核动态库
@@ -111,9 +111,27 @@ make frontend   # 只编 build/bin/vnrun（并部署 build/bin/Res）
 make lune       # build/lib/liblune_kernel.so
 make advhd      # build/lib/libadvhd_kernel.so
 make krkr       # build/lib/libkrkr_kernel.so（首次约 3~5 分钟，之后增量）
+make krkr-exe   # 独立可执行版 kernels/krkr/build-linux-exe/krkrsdl3
 make sync-upstream           # 从 GitHub 拉取三个仓库的上游更新（git subtree pull）
 sudo make install            # 装到 /usr/local/bin/vnrun + /usr/local/bin/Res + /usr/local/lib/vn-kernel/
 ```
+
+## 各内核单独编译（不经过 vnrun）
+
+三个内核子树本身都是完整工程，可脱离统一前端单独编译成可执行文件：
+
+| 内核 | 单独构建命令 | 产物 / 运行 |
+| --- | --- | --- |
+| lune | `make -C kernels/lune/sdl3` | `kernels/lune/sdl3/lune`、`lune-debug`；`lune <srp.pac> [入口脚本]`（直接传 `.pac` 文件，不是目录） |
+| advhd | `cmake -S kernels/advhd -B kernels/advhd/build -DCMAKE_BUILD_TYPE=Release && cmake --build kernels/advhd/build -j` | `kernels/advhd/build/advhd-emu`（与 `libadvhd_kernel.so` 同构建目录）；`advhd-emu <游戏目录> [选项]` |
+| krkr | `bash scripts/build_krkr.sh exe`（或 `make krkr-exe`） | `kernels/krkr/build-linux-exe/krkrsdl3`（CMake 自动把 `Res/` 拷到同目录）；`krkrsdl3 <data.xp3> [选项]` |
+
+- 只建动态库：lune `make -C kernels/lune/sdl3 liblune_kernel.so`；advhd `cmake --build kernels/advhd/build --target advhd_kernel`；krkr `bash scripts/build_krkr.sh`（`both` 两者都建）。
+- krkr 的系统依赖适配（`cmake/compat`、`third_party/plutovg`、共享 freetype、rpath）对独立可执行版同样生效，不需要 vcpkg / glad。
+- 实测（dummy 驱动）：`kernels/lune/sdl3/lune <srp.pac>`（`SIM_SHOT`）→ 1,555,254 字节 BMP；
+  `kernels/advhd/build/advhd-emu <Yukan> --autoplay --no-audio --duration 3 --shots` → 3 张 PNG；
+  `cd kernels/krkr/build-linux-exe && ./krkrsdl3 <data.xp3> -offscreen -silent -frames=30 -render=software -dump=...` → 30 帧、PNG 30,677 字节，退出码 0（相对路径启动也可）。
+- 三个上游 GitHub 仓库本身仍是独立工程，可各自单独构建；本仓库子树与其提交一一对应，仅叠加了适配提交。
 
 ## 使用
 
@@ -148,12 +166,14 @@ vnrun "/mnt/E/KRKR/lilith/对魔忍阿莎姬完全版"          # → krkr（自
      `third_party/plutovg`（静态构建，脚本自动编译）；`third_party/turbojpeg/turbojpeg.h`（对应系统 `libturbojpeg.so.0`）；
      关闭 OpenGL 后端（`USE_RENDER_GL=OFF`，使用 Vulkan + 软件渲染），不依赖 glad；
   3. `sdl3_app.cpp`：关闭 OpenGL 后端时补 `#include <GL/gl.h>`（FPS 覆盖层仍引用 GL 1.1 符号）；
-  4. `cmake_main.txt`：共享库目标写 `-Wl,-rpath,/usr/lib/aarch64-linux-gnu`，避免加载 `/usr/local/lib`
-     下同名旧 `libSDL3.so.0`（该库无渲染支持）；强制 `FREETYPE_LIBRARY` 使用系统共享库
+  4. `cmake_main.txt`：Linux 目标（共享库与独立可执行文件）均写 `-Wl,-rpath,/usr/lib/aarch64-linux-gnu`，
+     避免加载 `/usr/local/lib` 下同名旧 `libSDL3.so.0`（该库无渲染支持）；强制 `FREETYPE_LIBRARY` 使用系统共享库
      （`/usr/local/lib/libfreetype.a` 非 PIC，无法链进 `.so`）；
   5. `sdl3_app.cpp` 修复：把 `TVPAutoTestSetup()` 从 `TVPParseArguments()` 之前移到之后
      （该分支原顺序导致 `-offscreen/-silent/-frames/-dump` 全部不生效，帧预算不退出）。
-     入口壳在遇到 `-silent` 时提前设 `SDL_AUDIODRIVER=dummy`。
+     入口壳在遇到 `-silent` 时提前设 `SDL_AUDIODRIVER=dummy`；
+  6. `cpp/core/utils/TVPSettings.cpp`：Linux 下用 `/proc/self/exe` 的真实路径填 `TVPNativeExeName`，
+     独立可执行版以相对路径（`./krkrsdl3`）启动时也能正确定位 `Res/`，不再报 `Not supported media type ""`。
 
 各内核原有文档：`kernels/lune/README.md`、`kernels/advhd/README.md`、`kernels/krkr/README.md`
 （以及 `kernels/lune/sdl3/README.md` 的逐版本开发记录）。许可证沿用各内核原仓库。
