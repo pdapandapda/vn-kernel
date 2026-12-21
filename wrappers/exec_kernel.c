@@ -53,6 +53,17 @@ static int join_if_exec(const char *dir, const char *name, char *out, size_t out
 
 /* Locate the real executable: allow an explicit override, then prefer the
  * directory holding this shared library, then the installed kernel dir. */
+static void append_limited(char *dst, size_t dstsz, const char *src)
+{
+    size_t used = strlen(dst);
+    if (used + 1 >= dstsz) return;
+    size_t room = dstsz - used - 1;
+    size_t n = strlen(src);
+    if (n > room) n = room;
+    memcpy(dst + used, src, n);
+    dst[used + n] = '\0';
+}
+
 static int resolve_binary(char *out, size_t outsz, char *tried, size_t triedsz)
 {
     char candidates[4][PATH_MAX];
@@ -86,8 +97,11 @@ static int resolve_binary(char *out, size_t outsz, char *tried, size_t triedsz)
         if (join_if_exec(candidates[i], VN_KERNEL_BIN, out, outsz) == 0)
             return 0;
         if (tried && triedsz) {
-            size_t used = strlen(tried);
-            snprintf(tried + used, triedsz - used, "  %s/%s\n", candidates[i], VN_KERNEL_BIN);
+            append_limited(tried, triedsz, "  ");
+            append_limited(tried, triedsz, candidates[i]);
+            append_limited(tried, triedsz, "/");
+            append_limited(tried, triedsz, VN_KERNEL_BIN);
+            append_limited(tried, triedsz, "\n");
         }
     }
     return -1;

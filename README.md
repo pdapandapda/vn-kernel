@@ -1,31 +1,43 @@
-# vn-kernel —— lune / advhd / krkr 三内核统一启动器
+# vn-kernel —— 六个视觉小说模拟器内核统一启动器（lune / advhd / krkr / yuris / siglus / artemis）
 
-把三套视觉小说模拟器内核编译成独立的动态库（`.so`），由同一个统一前端 `vnrun` 负责识别游戏引擎、
-`dlopen()` 对应内核并调用。三套内核各自保持原有功能与代码，只增加一层极薄的导出壳。
+把六套视觉小说运行时内核接入同一个统一前端 `vnrun`：前端识别游戏引擎、定位对应内核并调用，
+游戏路径后的参数原样转发。前三个（lune / advhd / krkr）编译成进程内动态库；后三个
+（yuris / siglus / artemis）原本是独立可执行程序，由一个同样导出统一 ABI 的薄包装动态库
+`execv` 转发，对使用者和前端而言六者接口完全一致。
 
-| 内核 id | 引擎 | 动态库 | 来源 |
+| 内核 id | 引擎 | 动态库 / 运行程序 | 来源 |
 | --- | --- | --- | --- |
-| `lune` | RUNE（ルネ）`.pac` 脚本引擎 | `liblune_kernel.so` | 本仓库 `kernels/lune`（lune-emu `9cd963a`） |
-| `advhd` | AdvHD（WillPlus）`.arc`/`.ws2` 引擎 | `libadvhd_kernel.so` | 本仓库 `kernels/advhd`（advhd-emu `16f90ad`） |
-| `krkr` | KiriKiri（吉里吉里）`.xp3` 引擎 | `libkrkr_kernel.so` | 本仓库 `kernels/krkr`（krkrsdl3_build_nx + krkrsdl3 `nx-vulkan` `fb55bdf`） |
+| `lune` | RUNE（ルネ）`.pac` 脚本引擎 | `liblune_kernel.so` | `kernels/lune`（lune-emu `91d23ca`） |
+| `advhd` | AdvHD（WillPlus）`.arc`/`.ws2` 引擎 | `libadvhd_kernel.so` | `kernels/advhd`（advhd-emu `fd295a1` + 本地 14 提交） |
+| `krkr` | KiriKiri（吉里吉里）`.xp3` 引擎 | `libkrkr_kernel.so` | `kernels/krkr`（krkrsdl3_build_nx `c10313f` + krkrsdl3 `nx-vulkan` `fb55bdf`） |
+| `yuris` | YU-RIS `.ypf` 引擎 | `libyuris_kernel.so` → `yu-cli` | `kernels/yuris`（yuris-kernel `e249826` + yu-emote `a25a164`） |
+| `siglus` | SiglusEngine / RealLive / AVG32 / UK2 | `libsiglus_kernel.so` → `siglus_engine` | `kernels/siglus`（siglus_rs `61bba30`） |
+| `artemis` | Artemis Engine `.pfs` | `libartemis_kernel.so` → `artemis-linux` | `kernels/artemis`（artemis-compat `feat/linux-desktop-port` `b677722`） |
 
 ## 目录结构
 
 ```text
 include/vn_kernel.h       统一内核 C ABI（vn_kernel_api / vn_kernel_get_api）
 frontend/vnrun.c          统一前端：引擎识别、路径归一化、dlopen 内核并调用
+wrappers/exec_kernel.c    独立运行程序内核的通用包装 .so（execv 转发，导出同一 ABI）
 kernels/lune/             lune-emu 源码 + sdl3/kernel_entry.c（动态库入口）
 kernels/advhd/            advhd-emu 源码 + src/kernel_entry.cpp（动态库入口）
 kernels/krkr/             krkrsdl3 构建工程与 cpp/ 内核源码 + cpp/kernel/krkr_kernel_entry.cpp
-scripts/build_krkr.sh     krkr 内核的 Linux 构建脚本（shared / exe / both，系统依赖适配）
-scripts/sync_upstream.sh  从 GitHub 拉取三个仓库的上游更新（git subtree pull）
+kernels/yuris/            yuris-kernel（Rust workspace）+ yu-emote（其子模块内容）
+kernels/siglus/           siglus_rs（Rust workspace）
+kernels/artemis/          artemis-compat（C++/CMake，Linux 宿主 artemis-linux）
+scripts/build_krkr.sh     krkr 构建脚本（shared / exe / both，系统依赖适配）
+scripts/build_yuris.sh    yuris 构建脚本（cargo → yu-cli + 包装 .so）
+scripts/build_siglus.sh   siglus 构建脚本（cargo → siglus_engine + 包装 .so）
+scripts/build_artemis.sh  artemis 构建脚本（cmake → artemis-linux + 包装 .so）
+scripts/sync_upstream.sh  从 GitHub 拉取全部上游更新（git subtree pull）
 build/bin/vnrun           构建产物：统一前端（旁边带 Res/ 资源目录）
-build/lib/lib*_kernel.so  构建产物：三个内核动态库
+build/lib/lib*_kernel.so  构建产物：六个内核接口库（后三个旁带对应运行程序）
 ```
 
 ## 上游 GitHub 联动（git subtree）
 
-本仓库不是三份源码快照，而是通过 **git subtree** 直接链接三个 GitHub 仓库（共四个远端分支）：
+本仓库通过 **git subtree** 直接链接以下 GitHub 上游（完整上游提交历史保留在提交图里）：
 
 | remote | GitHub 仓库 | 分支 | 本仓库路径 | 内容 |
 | --- | --- | --- | --- | --- |
@@ -33,27 +45,29 @@ build/lib/lib*_kernel.so  构建产物：三个内核动态库
 | `advhd` | `pdapandapda/advhd-emu` | `main` | `kernels/advhd` | AdvHD（advhd-emu） |
 | `krkr` | `pdapandapda/krkrsdl3_build_nx` | `main` | `kernels/krkr` | KiriKiri 构建工程与资源 |
 | `krkr-src` | `pdapandapda/krkrsdl3` | `nx-vulkan` | `kernels/krkr/cpp` | KiriKiri 内核源码 |
+| `yuris` | `pdapandapda/yuris-kernel` | `master` | `kernels/yuris` | YU-RIS 内核 |
+| `yu-emote` | `NotFaceGUI/yu-emote` | `feat/emote-runtime-serica` | `kernels/yuris/yu-emote` | yuris 子模块（E-mote 运行时，`a25a164`） |
+| `siglus` | `pdapandapda/siglus_rs` | `main` | `kernels/siglus` | SiglusEngine / RealLive / AVG32 / UK2 |
+| `artemis` | `pdapandapda/artemis-compat` | `feat/linux-desktop-port` | `kernels/artemis` | Artemis Engine 兼容运行时（Linux 桌面宿主分支） |
 
-- 上游历史完整保留在提交图里（每个子树各有一次 `git subtree add` 合并提交），本仓库在内核目录里的适配
-  （`kernel_entry.*`、CMake/Makefile 改动、`cmake/compat`、`third_party/plutovg` 等）作为后续普通提交叠在上游之上。
-- `krkrsdl3_build_nx` 原始的 `cpp` 子模块指向已不可访问的 `krkrsdl3/krkrsdl3`，这里改为把
-  `pdapandapda/krkrsdl3` 的 `nx-vulkan` 分支作为 `kernels/krkr/cpp` 子树直接纳入同一个仓库，并删除了
-  `kernels/krkr/.gitmodules`。
-- `advhd` 说明：GitHub 上的 `advhd-emu` `main` 停在 `fd295a1`，本地 `advhd-emu` 仓库还有 14 个未推送提交
-  （SDL3 迁移、patch 覆盖、存档/字号修复等）；本仓库 `kernels/advhd` 已叠加这 14 个提交的内容与
-  `kernel_entry.cpp`。如需让上游也同步，请在原 `advhd-emu` 仓库执行 `git push origin main`。
+- 每个子树各有一次 `git subtree add` 合并提交；本仓库在内核目录里的适配作为后续普通提交叠在上游之上。
+- `krkrsdl3_build_nx` 原始的 `cpp` 子模块指向不可访问的 `krkrsdl3/krkrsdl3`，改把 `pdapandapda/krkrsdl3`
+  的 `nx-vulkan` 分支作为 `kernels/krkr/cpp` 子树纳入，并删除失效的 `.gitmodules`。
+- `yuris-kernel` 上游声明的 `yu-emote` 子模块（`crates/yu-emote-host` 以路径依赖引用，构建必需）同样把
+  其 pin 住的提交 `a25a164` 以 subtree 放入 `kernels/yuris/yu-emote`，并删除失效的 `.gitmodules`；
+  仓库因此自包含，不需要 `git submodule update`。
+- `advhd` 说明：GitHub 上的 `advhd-emu` `main` 停在 `fd295a1`，本地 `advhd-emu` 仓库领先 14 个提交
+  （SDL3 迁移、patch 覆盖、存档/字号修复等）；本仓库 `kernels/advhd` 已叠加这 14 个提交与适配。
 - 拉取上游更新：
 
   ```bash
-  make sync-upstream                 # 依次拉取全部四个通道（等价于 scripts/sync_upstream.sh）
-  scripts/sync_upstream.sh lune      # 只同步指定通道: lune | advhd | krkr | krkr-src
-  git remote -v                      # 查看已接上的三个 GitHub 仓库
+  make sync-upstream                 # 依次拉取全部通道
+  scripts/sync_upstream.sh lune      # 只同步指定通道: lune|advhd|krkr|krkr-src|yuris|yu-emote|siglus|artemis
+  git remote -v                      # 查看已接上的上游远端
   # 单通道等价命令示例:
   git subtree pull --prefix=kernels/lune lune main -m "Sync upstream lune-emu main"
   ```
-
-  有冲突时按普通 git merge 解决（`git add` 后 `git commit`）。当前四个子树均与 GitHub 当日最新提交一致
-  （lune `9cd963a`、advhd `fd295a1` + 本地 14 提交、krkr `c10313f`、krkr-src `fb55bdf`）。
+  有冲突按普通 git merge 解决（`git add` 后 `git commit`）。当前各子树对应的上游提交见上表。
 
 ## 架构
 
@@ -64,32 +78,49 @@ vnrun <路径> [内核参数...]
   │  3. 校验 vn_kernel_api.abi_version / id
   │  4. 调用 api->run([id, 归一化路径, 额外参数...])
   ▼
+【进程内内核（C/C++）】
 liblune_kernel.so   → lune_main(srp.pac, ...)
 libadvhd_kernel.so  → advhd_main(gameDir, ...)
 libkrkr_kernel.so   → SDL_EnterAppMainCallbacks(SDL_AppInit, ...)  （等价于 krkrsdl3 main）
+【独立运行程序内核（exec 包装）】
+libyuris_kernel.so  → execv(<libdir>/yu-cli,         <path> [参数...])
+libsiglus_kernel.so → execv(<libdir>/siglus_engine,  <path> [参数...])
+libartemis_kernel.so→ execv(<libdir>/artemis-linux,   <path> [参数...])
 ```
 
-- 公共 ABI 见 `include/vn_kernel.h`：每个内核只导出一个 C 符号 `vn_kernel_get_api()`，
+- 公共 ABI 见 `include/vn_kernel.h`：每个内核动态库只导出一个 C 符号 `vn_kernel_get_api()`，
   返回 `vn_kernel_api{ abi_version, id, name, description, run }`。
-- 前端以 `RTLD_LOCAL` 加载内核，一次进程只加载一个内核；`run()` 返回后不调用 `dlclose`，
-  直接返回退出码结束进程（内核退出时已自行销毁 SDL 等全局状态，再卸载会重复析构）。
-- 每个内核的入口壳负责把前端给的路径归一化为它原本期望的参数：
+- 前三个内核以 `RTLD_LOCAL` 在进程内加载；`run()` 返回后不调用 `dlclose`，直接返回退出码结束进程
+  （内核退出时已自行销毁 SDL 等全局状态，再卸载会重复析构）。
+- 后三个内核使用 `wrappers/exec_kernel.c` 编译成同 ABI 的动态库：`run()` 定位与 `.so` 同目录的
+  运行程序（可用 `VN_KERNEL_BIN_DIR` 覆盖）后 `execv`，游戏路径与全部额外参数原样转发，进程映像
+  替换为对应运行时，退出码自然返回。三个运行程序按原样接受目录或原生归档文件：
+  `yu-cli <目录|data.ypf>`、`siglus_engine <目录|Scene.pck>`、`artemis-linux <目录|root.pfs>`。
+- 前三个内核的入口壳负责把前端给的路径归一化为原生参数：
   - `lune`：目录 → `srp.pac`（依次尝试 `srp.pac` / `GameData/srp.pac` / `game/srp.pac` / `Agrd.pac` / 首个 `*.pac`），
     再按 `lune <pac> [入口脚本] [参数...]` 调用原 `main()`（`main.c` 以 `-Dmain=lune_main` 编译）。
-  - `advhd`：文件 → 其所在目录，按 `advhd-emu <gameDir> [选项...]` 调用原 `main()`
-    （`main.cpp` 以 `-Dmain=advhd_main` 编译）。
+  - `advhd`：文件 → 其所在目录，按 `advhd-emu <gameDir> [选项...]` 调用原 `main()`（`main.cpp` 以 `-Dmain=advhd_main` 编译）。
   - `krkr`：目录 → `data.xp3`（或 `GameData/data.xp3`、首个 `*.xp3`），按
     `krkrsdl3 <data.xp3> [选项...]` 调用 `SDL_EnterAppMainCallbacks()`；
     `argv[0]` 传 `/proc/self/exe` 的真实路径（krkrsdl3 用它推导 `TVPNativeExeDir` 来找旁边的 `Res/`）。
 
 ### 引擎识别规则（`frontend/vnrun.c`）
 
-- 直接传文件：`.xp3` → krkr（`data.xp3` 100 分，其余 90）；`.pac` → lune（`srp.pac` 95，
-  `Agrd/Bgrd` 80，其余 65）；`.arc`/`.ws2`/`.pna` → advhd（80）。
-- 传目录：检查目录本身以及 `GameData/`、`game/`、`Game/`、`data/` 子目录：
+- 直接传文件：
+  - `.xp3` → krkr（`data.xp3` 100，其余 90）；
+  - `.pac` → lune（`srp.pac` 95，`Agrd/Bgrd` 80，其余 65）；
+  - `.arc`/`.ws2`/`.pna` → advhd（80）；
+  - `.ypf` → yuris（`data.ypf` 100，其余 90）；
+  - `.pck` → siglus（`Scene.pck` 100，其余 85）；
+  - `.pfs` → artemis（`root.pfs` 100，其余 90）。
+- 传目录：检查目录本身以及 `GameData/`、`game/`、`Game/`、`data/` 子目录，各引擎取最高分：
   - lune：有 `srp.pac` 且带 `Agrd/Bgrd.pac` 95，仅 `srp.pac` 85，仅 `Agrd/Bgrd.pac` 70，有 `mus.pac`+`se.pac` 55；
   - advhd：有 `ArcFileName.lua` 或 `AdvHD.arc` 95，任意 `*.arc` 80，任意 `*.ws2` 60；
-  - krkr：有 `data.xp3` 95，任意 `*.xp3` 80。
+  - krkr：有 `data.xp3` 95，任意 `*.xp3` 80；
+  - yuris：有 `data.ypf` 95，任意 `*.ypf` 或 `pac/` 下任意 `*.ypf` 85；存在 `yscfg.dat` 时再 +5；
+  - siglus：有 `Scene.pck` 95（同时有 `Gameexe.dat` 98），仅有 `Gameexe.dat`/`Gameexe.ini` 80；
+  - artemis：有 `root.pfs` 95，任意 `*.pfs` 85。
+- 多个特征同时命中时取最高分（例如 RUNE 的 `srp.pac` 95 优先于同目录杂项 `.ypf` 85）。
 - 目录本身没有特征时向下扫描一层子目录：仅一个可识别游戏则自动选用；多个则列出候选并报错（退出码 3），
   由用户指定具体目录或 `-k <id>`。
 
@@ -102,41 +133,56 @@ sudo apt install build-essential cmake ninja-build pkg-config git \
   libsdl3-dev libsdl3-image-dev libsdl3-ttf-dev libavformat-dev libavcodec-dev \
   libavutil-dev libswscale-dev libswresample-dev libvorbisfile-dev libpng-dev \
   libfreetype-dev libjpeg-dev libturbojpeg0-dev libwebp-dev libopus-dev libopusfile-dev \
-  libonig-dev libglm-dev libvulkan-dev libgl-dev libgles-dev
+  libonig-dev libglm-dev libvulkan-dev libgl-dev libgles-dev \
+  libglfw3-dev libegl-dev
+# Rust 内核（yuris / siglus）另需 Rust 工具链（cargo + rustc，实测 1.100；edition 2024 需 >=1.85）
+# 首次 cargo 构建需要能访问 crates.io（或已有本地 cargo 缓存）
 ```
 
 ```bash
-make            # 统一前端 + 三个内核动态库，输出到 build/
+make            # 统一前端 + 六个内核，输出到 build/（首次含两个 Rust 内核，耗时较长）
 make frontend   # 只编 build/bin/vnrun（并部署 build/bin/Res）
 make lune       # build/lib/liblune_kernel.so
 make advhd      # build/lib/libadvhd_kernel.so
 make krkr       # build/lib/libkrkr_kernel.so（首次约 3~5 分钟，之后增量）
+make yuris      # build/lib/libyuris_kernel.so + yu-cli
+make siglus     # build/lib/libsiglus_kernel.so + siglus_engine
+make artemis    # build/lib/libartemis_kernel.so + artemis-linux
 make krkr-exe   # 独立可执行版 kernels/krkr/build-linux-exe/krkrsdl3
-make sync-upstream           # 从 GitHub 拉取三个仓库的上游更新（git subtree pull）
+make sync-upstream           # 从 GitHub 拉取全部上游更新（git subtree pull）
 sudo make install            # 装到 /usr/local/bin/vnrun + /usr/local/bin/Res + /usr/local/lib/vn-kernel/
 ```
 
+- `install` 会把六个 `lib*_kernel.so` 以及 `yu-cli`、`siglus_engine`、`artemis-linux` 一并放进
+  `/usr/local/lib/vn-kernel/`，包装库按自身所在目录找到对应运行程序。
+- 若已有 Rust 构建缓存（例如之前单独构建过 kernels/yuris 或 kernels/siglus），可设 `CARGO_TARGET_DIR`
+  指向该 target 目录；默认分别在 `kernels/yuris/target`、`kernels/siglus/target`。
+- `make clean` 会清掉 build/ 与各内核构建目录（含两个 Rust target，体积较大）。
+
 ## 各内核单独编译（不经过 vnrun）
 
-三个内核子树本身都是完整工程，可脱离统一前端单独编译成可执行文件：
+六个内核子树本身都是完整工程，可脱离统一前端单独编译成可执行文件：
 
 | 内核 | 单独构建命令 | 产物 / 运行 |
 | --- | --- | --- |
 | lune | `make -C kernels/lune/sdl3` | `kernels/lune/sdl3/lune`、`lune-debug`；`lune <srp.pac> [入口脚本]`（直接传 `.pac` 文件，不是目录） |
 | advhd | `cmake -S kernels/advhd -B kernels/advhd/build -DCMAKE_BUILD_TYPE=Release && cmake --build kernels/advhd/build -j` | `kernels/advhd/build/advhd-emu`（与 `libadvhd_kernel.so` 同构建目录）；`advhd-emu <游戏目录> [选项]` |
 | krkr | `bash scripts/build_krkr.sh exe`（或 `make krkr-exe`） | `kernels/krkr/build-linux-exe/krkrsdl3`（CMake 自动把 `Res/` 拷到同目录）；`krkrsdl3 <data.xp3> [选项]` |
+| yuris | `cd kernels/yuris && cargo build --release -p yu-cli`（或 `bash scripts/build_yuris.sh exe`） | `kernels/yuris/target/release/yu-cli`；`yu-cli <游戏目录\|data.ypf> [--mode headless\|desktop] [选项]`（直接传路径默认 desktop） |
+| siglus | `cd kernels/siglus && cargo build --release -p siglus_scene_vm --bin siglus_engine`（或 `bash scripts/build_siglus.sh exe`） | `kernels/siglus/target/release/siglus_engine`；`siglus_engine <游戏目录\|Scene.pck> [--capture-png out.png ...]` |
+| artemis | `bash scripts/build_artemis.sh exe`（或 `cmake -S kernels/artemis -B kernels/artemis/build -DCMAKE_BUILD_TYPE=Release && cmake --build kernels/artemis/build --target artemis-linux -j`） | `kernels/artemis/build/artemis-linux`；`artemis-linux <游戏目录\|root.pfs> [--os windows\|android] [--frames N] [--snapshot out.png@N]` |
 
-- 只建动态库：lune `make -C kernels/lune/sdl3 liblune_kernel.so`；advhd `cmake --build kernels/advhd/build --target advhd_kernel`；krkr `bash scripts/build_krkr.sh`（`both` 两者都建）。
+- 只建动态库：lune `make -C kernels/lune/sdl3 liblune_kernel.so`；advhd `cmake --build kernels/advhd/build --target advhd_kernel`；krkr `bash scripts/build_krkr.sh`（`both` 两者都建）；yuris/siglus/artemis 默认模式即构建运行程序 + 包装 `.so`（`exe` 只建运行程序）。
 - krkr 的系统依赖适配（`cmake/compat`、`third_party/plutovg`、共享 freetype、rpath）对独立可执行版同样生效，不需要 vcpkg / glad。
 - 实测（dummy 驱动）：`kernels/lune/sdl3/lune <srp.pac>`（`SIM_SHOT`）→ 1,555,254 字节 BMP；
   `kernels/advhd/build/advhd-emu <Yukan> --autoplay --no-audio --duration 3 --shots` → 3 张 PNG；
   `cd kernels/krkr/build-linux-exe && ./krkrsdl3 <data.xp3> -offscreen -silent -frames=30 -render=software -dump=...` → 30 帧、PNG 30,677 字节，退出码 0（相对路径启动也可）。
-- 三个上游 GitHub 仓库本身仍是独立工程，可各自单独构建；本仓库子树与其提交一一对应，仅叠加了适配提交。
+- 各上游 GitHub 仓库本身仍是独立工程，可各自单独构建；本仓库子树与其提交一一对应，前三个仅叠加了适配提交，后三个上游源码零改动（仅剔除失效的 `.gitmodules` 并补入实际子模块内容）。
 
 ## 使用
 
 ```bash
-vnrun --list                              # 列出内核与动态库状态
+vnrun --list                              # 列出六个内核与动态库状态
 vnrun --probe "<游戏目录或文件>"           # 只打印识别结果（engine=... score=... target=...）
 vnrun "<游戏目录>"                         # 自动识别并启动
 vnrun -k advhd "<游戏目录>" --autoplay --no-audio   # 强制内核；路径后的参数原样转发给内核
@@ -149,11 +195,17 @@ vnrun -L ./build/lib "<dir>"              # 指定内核动态库目录（或设
 vnrun "/mnt/E/PC/ルネ/冥刻学園受胎編"                  # → lune
 vnrun "/mnt/E/PC/WillPlus/Yukan madam club"            # → advhd
 vnrun "/mnt/E/KRKR/lilith/对魔忍阿莎姬完全版"          # → krkr（自动找 data.xp3）
+vnrun "/mnt/E/PC/聖奴隷学園3"                          # → yuris（pac/*.ypf）
+vnrun "/home/pda/Downloads/3603"                       # → siglus（Scene.pck）
+vnrun "/mnt/E/PC/lilith/akunoonnakanbu"                # → artemis（root.pfs）
 ```
 
-## 渲染后端与优先级（三内核统一）
+## 渲染后端与优先级（lune / advhd / krkr）
 
-三个内核自动选择渲染后端时使用同一优先级，并在失败时按同一顺序向下回退：
+这三个内核自动选择渲染后端时使用同一优先级，并在失败时按同一顺序向下回退：
+
+（后加入的 yuris / siglus / artemis 由各自运行时管理渲染后端，不经过下面这套 SDL/GL 选择：
+`artemis-linux` 为 GLFW + EGL/GLES2；`siglus_rs` 基于 wgpu；`yuris-kernel` 支持 soft / wgpu 后端，选项见其内核 README。）
 
 **Vulkan → OpenGL ES 3（`gles3`）→ OpenGL ES 2（`gles2`）→ OpenGL（`opengl`）→ 软件（`software`）**
 
@@ -206,7 +258,16 @@ vnrun "/mnt/E/KRKR/lilith/对魔忍阿莎姬完全版"          # → krkr（自
   7. `cpp/core/utils/TVPSettings.cpp`：`-render=` 解析与自动选择改为统一优先级
      `vulkan → gles3 → gles2 → opengl → software`（保留 metal/d3d 平台后端优先与 aliases）。
 
-各内核原有文档：`kernels/lune/README.md`、`kernels/advhd/README.md`、`kernels/krkr/README.md`
+- **yuris / siglus / artemis**（`kernels/yuris`、`kernels/siglus`、`kernels/artemis`）：上游源码零修改。
+  - 统一通过 `wrappers/exec_kernel.c` 生成 `libyuris_kernel.so` / `libsiglus_kernel.so` / `libartemis_kernel.so`；
+    三者导出与进程内内核相同的 `vn_kernel_get_api()`，`run()` 解析 `.so` 同目录的运行程序并 `execv`
+    （找不到时可用 `VN_KERNEL_BIN_DIR` 指定），转发 `[游戏路径, 额外参数...]`。
+  - `scripts/build_yuris.sh` / `build_siglus.sh` 调 `cargo build --release --locked`（产物 `yu-cli` / `siglus_engine`），
+    并复制到 `build/lib/`；`scripts/build_artemis.sh` 调 CMake 构建 `artemis-linux` 目标并复制到 `build/lib/`。
+  - `yuris-kernel` 的必需子模块 `yu-emote` 以 subtree 形式随仓库携带（`kernels/yuris/yu-emote`）。
+
+各内核原有文档：`kernels/lune/README.md`、`kernels/advhd/README.md`、`kernels/krkr/README.md`、
+`kernels/yuris/README.md`、`kernels/siglus/README.md`、`kernels/artemis/README.md`
 （以及 `kernels/lune/sdl3/README.md` 的逐版本开发记录）。许可证沿用各内核原仓库。
 
 ## 验证记录（OrangePi 5 Ultra / RK3588，SDL3 3.4.2）
@@ -218,13 +279,19 @@ vnrun "/mnt/E/KRKR/lilith/对魔忍阿莎姬完全版"          # → krkr（自
 | lune | 冥刻学園受胎編 | `SIM_SHOT=... SIM_SHOT_DELAY=1500 vnrun <dir>` | 加载 `liblune_kernel.so`，`[render] backend=software`，写出 960×540 24-bit BMP（1,555,254 字节），画面为游戏免责声明页，退出码 0 |
 | advhd | Yukan madam club（汉化） | `vnrun <dir> --autoplay --no-audio --duration 5 --shots <dir>` | `vm` 加载 `start/mainmenu`，`[host] title menu ready (1.19s)`，写出 5 张 1024×768 PNG，画面为中文标题界面，退出码 0 |
 | krkr | 对魔忍阿莎姬完全版 | `vnrun <dir> -offscreen -silent -frames=60 -render=software -dump=<png>` | 加载 `data.xp3`（3121 文件），跑满 60 帧（约 1.3s）正常退出，PNG 800×600 为启动审查画面，退出码 0 |
+| yuris | 聖奴隷学園3（pac/*.ypf） | `vnrun <dir> --mode headless --frames 5 --shot <png>` | 加载 `libyuris_kernel.so` → `yu-cli`（`engine: backend=soft ... data=packed:.../pac/BSV.ypf`），写出 1,152,317 字节 PNG，与独立 `yu-cli` 同参输出 MD5 一致（`4647fb27…`），退出码 0 |
+| siglus | 3603（SiglusEngine，`Scene.pck`） | `vnrun <dir> --capture-png <png> --capture-after-frames 20 --exit-after-capture` | 加载 `libsiglus_kernel.so` → `siglus_engine`，20 帧后写出 120,897 字节 PNG，与独立 `siglus_engine` 输出 MD5 一致（`c3014c94…`），退出码 0 |
+| artemis | lilith/akunoonnakanbu（`root.pfs`） | `vnrun <dir> --save-dir <dir> --frames 30 --snapshot <png>@30` | 加载 `libartemis_kernel.so` → `artemis-linux`（GLFW/EGL/GLES2），30 帧写出 PNG（55–62 KB，Lilith logo 启动页），日志 `acceptance completed_frame=30 ... exit_code=0`，退出码 0 |
 
 识别验证：
 
 - `vnrun --probe`：`冥刻学園受胎編` → `engine=lune score=95`；`Yukan madam club` → `engine=advhd score=95`；
   `对魔忍阿莎姬完全版` → `engine=krkr score=95`；`.../srp.pac` → `lune 95`；`.../data.xp3` → `krkr 100`。
 - 多游戏父目录（`/mnt/E/PC/WillPlus`、`/mnt/E/KRKR`）会列出全部候选并返回退出码 3，不会随意挑一个。
-- `vnrun -l` 列出三个内核及各自动态库绝对路径；`vnrun -L build/lib ...` 可从任意工作目录运行。
+- `vnrun -l` 列出六个内核及各自动态库绝对路径；`vnrun -L build/lib ...` 可从任意工作目录运行。
+- 新增三个内核识别：`聖奴隷学園3` → `engine=yuris score=90`（`pac/*.ypf` + `yscfg.dat`）；`siglus_3603` → `engine=siglus score=98`（`Scene.pck` 95 + `Gameexe.dat`），`Scene.pck` 文件 100；`artemis_aku` → `engine=artemis score=95`（`root.pfs`），`root.pfs` 文件 100；`.ypf/.pck/.pfs` 文件路径同样可识别。
+- `make` 无改动时直接返回「无需做任何事」；`make install DESTDIR=/tmp/vn-install-test` 布局含 `bin/vnrun`、`bin/Res/` 与 `lib/vn-kernel/` 下 6 个 `.so` + `yu-cli` + `siglus_engine` + `artemis-linux`，用 `VN_KERNEL_DIR` 指向暂存目录启动 artemis 仍能由包装库找到同目录运行程序（退出码 0）。
+- 新前端改动后回归旧三内核：lune（X11，`SIM_SHOT`）1,555,254 字节 BMP、`backend=vulkan`；advhd（Yukan，`--autoplay --no-audio --duration 2 --no-typewriter --shots`）3 张 PNG；krkr（`-frames=30 -render=software`）PNG 31,083 字节；均退出码 0。
 
 渲染后端实测（X11 真实显示，Mesa 26.3.2 / Panfrost Mali-G610；SDL X11 视频驱动下 GLX/EGL 均可用）：
 
@@ -240,7 +307,10 @@ vnrun "/mnt/E/KRKR/lilith/对魔忍阿莎姬完全版"          # → krkr（自
 - krkr 的 GL 后端在运行时加载入口（`SDL_GL_GetProcAddress` 为主，`dlopen("libEGL.so.1"/"libGL.so.1")` 兜底），Linux 上使用的 `libEGL`/`libGL`/`libGLESv2` 由 SDL3 的视频驱动负责加载；Switch/Android 的其它平台入口未改写（仅 Linux 实测）。
 - krkr 源码取自 `nx-vulkan` 分支（`fb55bdf`）；若之后换用其它分支，可能需要重新核对 `krkr_kernel_entry.cpp` 与
   `sdl3_app.cpp` 中的两处入口/初始化顺序适配。
-- 三个内核共享同一进程的 SDL3，一次只加载一个内核；不支持在同一进程内切换内核。
+- lune / advhd / krkr 在 `vnrun` 进程内共享 SDL3；yuris / siglus / artemis 由包装库 `execv` 替换为独立进程。一次只运行一个内核；不支持在同一进程内切换内核。
+- yuris / siglus / artemis 的包装 `.so` 必须与对应运行程序放在同一目录（`build/lib/` 或安装后的 `/usr/local/lib/vn-kernel/`），否则可用 `VN_KERNEL_BIN_DIR` 指定可执行文件目录。
+- 两个 Rust 内核首次编译耗时较长（实测并行缓存重建各约 14–16 分钟，LTO + `codegen-units=1`）；`make clean` 会删除 `kernels/yuris/target`、`kernels/siglus/target`，之后需重编。
+- yuris / siglus / artemis 的运行时需要图形环境：yuris 默认 desktop 模式（可传 `--mode headless --frames N --shot out.png` 无窗口运行）；siglus_engine 基于 winit 需要 X11/Wayland 显示；artemis-linux 需要 GLFW + EGL/GLES2（`ARTC_GLFW_PLATFORM=x11|wayland`）。artemis 的 `--frames` 与 `--exit-at-frame` 只能二选一，`--snapshot` 输出文件必须尚不存在。
 - 动态库查找顺序：`--libdir` → `$VN_KERNEL_DIR` → `<exe>/../lib` → `<exe>/lib` → `<exe>` → `/usr/local/lib/vn-kernel`。
 - `vnrun` 的 `-k/--kernel`、`-p/--probe`、`-L/--libdir` 必须写在游戏路径之前；路径之后的参数全部原样传给内核。
 - krkr 的 `Res/`（DroidSansFallback.ttf、default.cur）必须与 `vnrun` 可执行文件同目录：`make` 会自动复制到

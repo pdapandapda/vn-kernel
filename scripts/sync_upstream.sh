@@ -13,6 +13,8 @@
 #   yuris     kernels/yuris      ← yuris    master                  pdapandapda/yuris-kernel
 #   siglus    kernels/siglus     ← siglus   main                    pdapandapda/siglus_rs
 #   artemis   kernels/artemis    ← artemis  feat/linux-desktop-port pdapandapda/artemis-compat
+#   yu-emote  kernels/yuris/yu-emote ← yu-emote feat/emote-runtime-serica NotFaceGUI/yu-emote
+#             (yuris-kernel 的子模块；由 crates/yu-emote-host 路径依赖，必需内容)
 #
 # 合并冲突按普通 git merge 处理：解决后 git add <文件> && git commit。
 set -euo pipefail
@@ -41,15 +43,18 @@ sync_one() {
         artemis)
             git subtree pull --prefix=kernels/artemis artemis feat/linux-desktop-port \
                 -m "Sync upstream artemis-compat feat/linux-desktop-port" ;;
+        yu-emote)
+            git subtree pull --prefix=kernels/yuris/yu-emote yu-emote feat/emote-runtime-serica \
+                -m "Sync upstream yu-emote feat/emote-runtime-serica" ;;
         *)
-            echo "未知通道: $1（可选: lune | advhd | krkr | krkr-src | yuris | siglus | artemis）" >&2
+            echo "未知通道: $1（可选: lune | advhd | krkr | krkr-src | yuris | siglus | artemis | yu-emote）" >&2
             return 2 ;;
     esac
 }
 
 targets=("$@")
 if [ "${#targets[@]}" -eq 0 ]; then
-    targets=(lune advhd krkr krkr-src yuris siglus artemis)
+    targets=(lune advhd krkr krkr-src yuris yu-emote siglus artemis)
 fi
 
 for t in "${targets[@]}"; do

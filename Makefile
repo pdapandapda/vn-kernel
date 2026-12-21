@@ -72,10 +72,10 @@ krkr-exe:
 # 放在同一目录（build/lib 或安装后的 $(VN_LIBDIR)）。
 YURIS_SRC := $(ROOT)/scripts/build_yuris.sh $(ROOT)/wrappers/exec_kernel.c $(ROOT)/include/vn_kernel.h \
 	$(YURIS_DIR)/Cargo.toml $(YURIS_DIR)/Cargo.lock \
-	$(shell find $(YURIS_DIR)/crates -type f \( -name '*.rs' -o -name 'Cargo.toml' \) 2>/dev/null)
+	$(shell find $(YURIS_DIR)/crates $(YURIS_DIR)/yu-emote $(YURIS_DIR)/third_party/swash -type f \( -name '*.rs' -o -name 'Cargo.toml' \) 2>/dev/null)
 SIGLUS_SRC := $(ROOT)/scripts/build_siglus.sh $(ROOT)/wrappers/exec_kernel.c $(ROOT)/include/vn_kernel.h \
 	$(SIGLUS_DIR)/Cargo.toml $(SIGLUS_DIR)/Cargo.lock \
-	$(shell find $(SIGLUS_DIR)/crates $(SIGLUS_DIR)/vendor -type f \( -name '*.rs' -o -name 'Cargo.toml' -o -name '*.wgsl' -o -name '*.glsl' \) 2>/dev/null)
+	$(shell find $(SIGLUS_DIR)/crates $(SIGLUS_DIR)/vendor $(SIGLUS_DIR)/define -type f 2>/dev/null)
 ARTEMIS_SRC := $(ROOT)/scripts/build_artemis.sh $(ROOT)/wrappers/exec_kernel.c $(ROOT)/include/vn_kernel.h \
 	$(ARTEMIS_DIR)/CMakeLists.txt \
 	$(shell find $(ARTEMIS_DIR)/src $(ARTEMIS_DIR)/cmake $(ARTEMIS_DIR)/third_party -type f 2>/dev/null)
