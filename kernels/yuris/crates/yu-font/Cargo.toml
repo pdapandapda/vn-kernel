@@ -1,0 +1,33 @@
+[package]
+name = "yu-font"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "YU-RIS font loading, glyph rasterization and text style composition"
+
+[dependencies]
+log = "0.4"
+yu-log = { path = "../yu-log" }
+# Pure-Rust outline/coverage rasterizer (wasm32 + Android clean).
+swash = { version = "0.2.10", default-features = false, features = ["std", "scale", "render"] }
+# Face table + bytes. `std` only on wasm (no filesystem enumeration).
+fontdb = { version = "0.24", default-features = false, features = ["std"] }
+# CP932 (Shift_JIS) bytes -> chars for text drawing. Pure Rust, wasm clean.
+encoding_rs = "0.8"
+# 字体自身的 Bold 声明(OS/2 fsSelection / head macStyle),不靠 weight 阈值。
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# System font discovery on desktop/Android. memmap/fontconfig stay off.
+fontdb = { version = "0.24", default-features = false, features = ["std", "fs"] }
+
+[dev-dependencies]
+yu-format = { path = "../yu-format" }
+yu-vfs = { path = "../yu-vfs" }
+png = "0.17"
+
+[features]
+default = []
+# Windows-only reference rasterizer through GDI. Never enabled by default and
+# never part of the wasm/Android build.
+gdi-reference = []

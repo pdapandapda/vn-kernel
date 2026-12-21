@@ -1,0 +1,15 @@
+{
+  "entry": "SYSTEM_START",
+  "expect": {
+    "display_json_sha256": "3f9810aecb3c0365f5707da9e4e0f97def125f2cee1fb12916d4a4cb9d56f10a",
+    "fatal_codes": [],
+    "ops_total": 13,
+    "png_sha256": "a6db617b896dfb8a2f478238c3ef190fe4b0e5e4e825bb19771c8a940d05fc72",
+    "save_state_sha256": "1527c28aa4841aafe937fb95bad173fc595645fa2273da33deaf47d23673b92c",
+    "skipped_ops_total": 0
+  },
+  "frames": 600,
+  "inputs": [],
+  "name": "save-title-flow",
+  "save": true
+}

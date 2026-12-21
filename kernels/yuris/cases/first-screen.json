@@ -1,0 +1,14 @@
+{
+  "entry": "SYSTEM_START",
+  "expect": {
+    "display_json_sha256": "1ed407fc7a1d421f1ad04b42379153bb1b8674aeee5340c95db677ebfe378483",
+    "fatal_codes": [],
+    "ops_total": 75,
+    "png_sha256": "052951c4e84a429a7e8e5dc527c74c20c60ca30611adecd78ea01f690168715d",
+    "skipped_ops_total": 0
+  },
+  "frames": 3,
+  "inputs": [],
+  "name": "first-screen",
+  "until_visible": true
+}

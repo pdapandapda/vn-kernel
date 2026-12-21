@@ -1,0 +1,65 @@
+{
+  "entry": "SYSTEM_START",
+  "expect": {
+    "display_json_sha256": "45dd1f0508c8bd78bb3b4b6a501626484f0d802b8c0aa273171b59bbde1e6053",
+    "fatal_codes": [],
+    "ops_total": 28,
+    "png_sha256": "8454a68ba9ac21922460d1dae6eca960008796a256af553fdd2eb106ba1203e3",
+    "save_state_sha256": "11ede4e5f92d86bf6f2e504d6900e3e06a99a3c320222951ca3553ac14c04be3",
+    "skipped_ops_total": 2
+  },
+  "frames": 1400,
+  "inputs": [
+    {
+      "button": "MOUSE_L",
+      "frame": 300,
+      "x": 217,
+      "y": 281
+    },
+    {
+      "button": "MOUSE_L",
+      "frame": 520,
+      "x": 150,
+      "y": 100
+    },
+    {
+      "button": "MOUSE_L",
+      "frame": 640,
+      "x": 150,
+      "y": 95
+    },
+    {
+      "button": "MOUSE_L",
+      "frame": 760,
+      "x": 150,
+      "y": 122
+    },
+    {
+      "button": "MOUSE_L",
+      "frame": 900,
+      "x": 126,
+      "y": 585
+    },
+    {
+      "button": "MOUSE_L",
+      "frame": 1000,
+      "x": 353,
+      "y": 300
+    },
+    {
+      "button": "MOUSE_L",
+      "frame": 1100,
+      "x": 176,
+      "y": 585
+    },
+    {
+      "button": "MOUSE_L",
+      "frame": 1200,
+      "x": 353,
+      "y": 300
+    }
+  ],
+  "name": "save-load-loop",
+  "note": "B1 存档闭环(DIV-RT-042):完整导航进本篇 → クイックセーブ(126,585)→ はい → クイックロード(176,585)→ はい。写侧=save_state_sha256(槽表含产物字节事实);读侧(LOAD[LET]/组块按 var_id)由 fixture::save_load_loop_* / load_group_* 与 yu-save 官方 seld.sd golden 对拍覆盖。画面回到本篇文本框。skipped_ops_total=2 是既有 SPL101/SPLTR101 的 CGACT 源层在 QLOAD 后被删、image_log 回放仍引用(gfx.copy.source.missing;DIV-GFX-072 #8),与本用例的存档语义无关,已在旧基线(b95f41a)复现。",
+  "save": true
+}

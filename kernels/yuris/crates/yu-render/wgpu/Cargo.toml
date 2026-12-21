@@ -1,0 +1,43 @@
+[package]
+name = "yu-backend-wgpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+log = "0.4"
+bytemuck = { version = "1.25", features = ["derive"] }
+pollster = "0.4"
+wgpu = "30.0.1"
+# DeviceOptions::display(GLES 上屏必需)。
+raw-window-handle = "0.6"
+yu-backend-soft = { path = "../soft" }
+yu-render-core = { path = "../core" }
+yu-font = { path = "../../yu-font" }
+yu-gfx = { path = "../../yu-gfx" }
+yu-log = { path = "../../yu-log" }
+# #74:存活层集合用 FxHashSet(借用 ID,零克隆)。
+rustc-hash = "2"
+
+[dev-dependencies]
+sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["png"] }
+yu-format = { path = "../../yu-format" }
+yu-rt = { path = "../../yu-rt" }
+yu-vfs = { path = "../../yu-vfs" }
+
+[[example]]
+name = "wgpu_first_frame"
+path = "examples/wgpu_first_frame.rs"
+
+[[example]]
+name = "wgpu_frame_walk"
+path = "examples/wgpu_frame_walk.rs"
+
+[lib]
+name = "yu_backend_wgpu"
+path = "src/lib.rs"
+
+[dev-dependencies.naga]
+version = "30.0.1"
+features = ["wgsl-in"]

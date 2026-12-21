@@ -1,0 +1,43 @@
+[package]
+name = "yu-host-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native desktop host: winit window + wgpu presenter + egui debug UI + cpal audio out"
+
+[lib]
+name = "yu_host_desktop"
+path = "src/lib.rs"
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+cpal = "0.15"
+egui = { version = "0.37", features = ["default_fonts"] }
+egui-wgpu = "0.37"
+egui-winit = "0.37"
+# 调试面板/DIALOG 的 CJK 字体发现(Linux/macOS 没有 C:/Windows/Fonts)。
+fontdb = { version = "0.24", default-features = false, features = ["std", "fs"] }
+log = "0.4"
+pollster = "0.4"
+wgpu = "30.0.1"
+winit = "0.30"
+yu-backend-soft = { path = "../../yu-render/soft" }
+yu-render-core = { path = "../../yu-render/core" }
+yu-backend-wgpu = { path = "../../yu-render/wgpu" }
+yu-engine = { path = "../../yu-engine" }
+yu-log = { path = "../../yu-log" }
+yu-platform-input = { path = "../input" }
+yu-rt = { path = "../../yu-rt" }
+yu-sound = { path = "../../yu-sound" }
+
+# `REGINFO` 的桌面注册表读取(官方 A 版 API;非 Windows 目标不启用)。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+
+# serve_probe 示例复用 CLI 的 WS 客户端(dev 依赖允许与 yu-cli → 本 crate 的
+# desktop feature 构成环;仅示例/测试编译时生效)。
+[dev-dependencies]
+yu-cli = { path = "../../yu-cli", default-features = false }
+# 取证探针(probe_buttons/probe_layer_status)需要直接读合成契约与 CP932 解码。
+yu-format = { path = "../../yu-format" }
+yu-gfx = { path = "../../yu-gfx" }

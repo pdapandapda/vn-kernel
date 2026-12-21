@@ -1,0 +1,64 @@
+# 工作须知含真名对照表,永不入库
+AGENTS.md
+
+/target
+
+# 从 crates/ 工作目录运行探针/用例时的产物目录(截图、报告等)
+crates/target/
+# cargo test 以 crate 为 CWD 时单测写出的 target/tmp(save*.sd 等)
+crates/*/target/
+
+# 本地构建产物(主人自用;不修改、不删除、不入库)
+msic/
+
+# 本地预演 Release 更新日志的产物
+/.release
+
+# 机器相关配置(含本机路径)
+.cargo/
+
+# 游戏数据、封包与产物不入库
+*.ypf
+*.ymv
+save/
+shots_*/
+dump_tex/
+docs/reverse/
+
+# Python 采集器缓存
+__pycache__/
+*.pyc
+
+# K2 产物:wasm-bindgen 输出与前端依赖(不入库)
+www/pkg/
+www/node_modules/
+
+.VsCodeCounter/
+
+# FFmpeg 源码与 Android 静态库:由 tools/android/build-ffmpeg.sh 现场构建,不入库
+third_party/ffmpeg/src/
+third_party/ffmpeg/android/
+
+# Android 构建产物:K2 的 so 与 Gradle 输出不入库(so 由 cargo 现场构建)
+android/app/src/main/jniLibs/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+
+# iOS 构建产物:Xcode 工程由 xcodegen 生成,静态库由 tools/ios/build.sh 产出
+/dist/
+ios/*.xcodeproj/
+ios/DerivedData/
+ios/build/
+ios/xcuserdata/
+ios/**/xcuserdata/
+
+# ZCode 会话本地状态(不属仓库)
+/.zcode/
+
+# 影片格式矩阵导出的临时样本(体积大,不入库)
+/exports/
+
+# 本地探针/翻译测试产物(导出的 translate.json、截图等)
+/.tmp/

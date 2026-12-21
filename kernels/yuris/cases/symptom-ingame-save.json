@@ -1,0 +1,45 @@
+{
+  "entry": "SYSTEM_START",
+  "expect": {
+    "display_json_sha256": "e13700ea0baf43288ecf671b7cb17a7851902b4259eb6034452db1b7bbb89c31",
+    "fatal_codes": [],
+    "ops_total": 57,
+    "png_sha256": "ff5d2054ba740f627f1d8b00b5b64d6b4cfff10a85c42fe06478143d2abf2bde",
+    "skipped_ops_total": 0
+  },
+  "frames": 1150,
+  "inputs": [
+    {
+      "button": "MOUSE_L",
+      "frame": 300,
+      "x": 217,
+      "y": 281
+    },
+    {
+      "button": "MOUSE_L",
+      "frame": 520,
+      "x": 150,
+      "y": 100
+    },
+    {
+      "button": "MOUSE_L",
+      "frame": 640,
+      "x": 150,
+      "y": 95
+    },
+    {
+      "button": "MOUSE_L",
+      "frame": 760,
+      "x": 150,
+      "y": 122
+    },
+    {
+      "button": "MOUSE_L",
+      "frame": 900,
+      "x": 45,
+      "y": 585
+    }
+  ],
+  "name": "symptom-ingame-save",
+  "note": "P1 症状回归:完整导航进本篇后点菜单栏 セーブ(45,585)。验证存档页可见(槽位/缩略图/日期/New! 标记)且可由 戻る 返回。"
+}
