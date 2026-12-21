@@ -11,3 +11,4 @@ kernels/krkr/third_party/plutovg/prefix/
 *.o
 *.swp
 .workbuddy/
+kernels/krkr/build-linux-exe/

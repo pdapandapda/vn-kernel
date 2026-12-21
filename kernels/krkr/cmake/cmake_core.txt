@@ -97,6 +97,7 @@ set(KRKRSDL_CORE_FFMPEG_SRC
 
 set(KRKRSDL_CORE_OPENGL_SRC
     ${KRKRSDL_CORE_PATH}/render/backend/GLRenderBackend.cpp
+    ${KRKRSDL_CORE_PATH}/render/backend/krkr_gl.cpp
 )
 
 set(KRKRSDL_CORE_VULKAN_SRC

@@ -174,10 +174,8 @@ if(NOT OHOS AND NOT NINTENDO_SWITCH)
         find_package(Freetype REQUIRED)
         target_link_libraries(${PROJECT_NAME} PRIVATE Freetype::Freetype) # since CMake 3.10
 
-        if(USE_RENDER_GL)
-            find_package(glad CONFIG REQUIRED)
-            target_link_libraries(${PROJECT_NAME} PRIVATE glad::glad)
-        endif()
+        # 合并仓库：GL 入口改为运行时分发（core/render/backend/krkr_gl.cpp），
+        # 同时支持桌面 OpenGL / GLES3 / GLES2，不再依赖 glad。
     endif()
 
     find_package(glm CONFIG REQUIRED)

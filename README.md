@@ -102,7 +102,7 @@ sudo apt install build-essential cmake ninja-build pkg-config git \
   libsdl3-dev libsdl3-image-dev libsdl3-ttf-dev libavformat-dev libavcodec-dev \
   libavutil-dev libswscale-dev libswresample-dev libvorbisfile-dev libpng-dev \
   libfreetype-dev libjpeg-dev libturbojpeg0-dev libwebp-dev libopus-dev libopusfile-dev \
-  libonig-dev libglm-dev libvulkan-dev libgl-dev
+  libonig-dev libglm-dev libvulkan-dev libgl-dev libgles-dev
 ```
 
 ```bash
@@ -151,12 +151,37 @@ vnrun "/mnt/E/PC/WillPlus/Yukan madam club"            # → advhd
 vnrun "/mnt/E/KRKR/lilith/对魔忍阿莎姬完全版"          # → krkr（自动找 data.xp3）
 ```
 
+## 渲染后端与优先级（三内核统一）
+
+三个内核自动选择渲染后端时使用同一优先级，并在失败时按同一顺序向下回退：
+
+**Vulkan → OpenGL ES 3（`gles3`）→ OpenGL ES 2（`gles2`）→ OpenGL（`opengl`）→ 软件（`software`）**
+
+| 内核 | 自动顺序 / 降级 | 强制指定 | 可选值（含别名） |
+| --- | --- | --- | --- |
+| lune | `vulkan → gles3 → gles2 → opengl → software` | `SIM_RENDERER=<name>`（或 `SDL_RENDER_DRIVER`） | `vulkan` `gles3` `gles2` `opengl` `software` |
+| advhd | 同上 | `--renderer <name>` / `ADVHD_RENDERER` / `config.txt` `renderer=` | `vulkan`(`vk`) `gles3`(`opengles3`/`es3`) `gles2`(`opengles2`/`es2`) `opengl`(`gl`) `software`(`sw`/`cpu`) `auto`；`gles`/`opengles` 视为 `gles3` |
+| krkr | 同上 | `-render=<name>` | `vulkan`(`vk`) `gles3`(`opengles3`/`es3`) `gles2`(`opengles2`/`es2`) `opengl`(`gl`/`gpu`) `software`(`sw`/`cpu`)；未知值记日志后走自动优先级 |
+
+实现说明：
+
+- **lune**：SDL3 `SDL_CreateRenderer`；`gles3`/`gles2` 设置 ES profile + 主版本 3/2 走 `opengles2` 驱动并校验实际上下文版本，`vulkan`/`opengl`/`software` 直接选驱动。
+- **advhd**：SDL3 `SDL_CreateRenderer`；新增 `vulkan` 驱动作为首选，`gles3`/`gles2` 走 `opengles2` 驱动（ES 3.0 / 2.0 属性），`opengl` 为桌面 GL 驱动，`software` 为 SDL 软件渲染器。显式指定失败时从 `vulkan` 开始按优先级回退。
+- **krkr**：不使用 SDL Renderer，而是自己的 `GLRenderBackend` 用同一份代码运行时切换三种 GL 配置（`USE_RENDER_GL=ON` 编译）：
+  - `opengl`：桌面 OpenGL Core，按 3.3 Core → 3.1 Core → 3.0 依次尝试（Mali-G610/Panfrost 实际拿到 3.1 + GLSL 1.40，shader 自动选择 `#version 330 core` 或 `#version 140`）；
+  - `gles3`：GLES 3.0 上下文，shader `#version 300 es`；
+  - `gles2`：GLES 2.0 上下文，shader `#version 100`（attribute/varying/texture2D/gl_FragColor）；VAO 走 `GL_OES_vertex_array_object`（既无核心 VAO 也无 OES VAO 时判定该候选不可用并继续降级）；NPOT 纹理不做 mipmap（线性过滤），无 `GL_UNPACK_ROW_LENGTH` 时自行按行打包上传，深度附件改用 renderbuffer。
+  - GL 函数表由 `cpp/core/render/backend/krkr_gl.{h,cpp}` 在上下文创建后运行时加载（`SDL_GL_GetProcAddress` → `eglGetProcAddress` / `glXGetProcAddress` / `dlsym`），不再依赖 glad。
+  - `-render=` 指定的候选失败后，从该位置继续按优先级向下回退（如 `gles3` → `gles2` → `opengl` → `software`）；无 GL 的视频驱动（如 `SDL_VIDEODRIVER=dummy`）会自动落到 `software`。
+
 ## 各内核的适配改动
 
 - **lune**（`kernels/lune/sdl3/`）：新增 `kernel_entry.c`；`Makefile` 增加 `liblune_kernel.so` 目标
   （全部源码 `-fPIC`，仅 `main.c` 以 `-Dmain=lune_main` 编译）。原 `lune` / `lune-debug` 可执行目标保持不变。
 - **advhd**（`kernels/advhd/`）：新增 `src/kernel_entry.cpp`；`CMakeLists.txt` 增加 `advhd_kernel` SHARED 目标
   （`main=advhd_main` 编译定义，Lua 静态库开启 PIC）。原 `advhd-emu` 可执行目标保留。
+  `src/platform/main.cpp` 渲染后端优先级改为 `vulkan → opengles3 → opengles2 → opengl → software`
+  （新增 `vulkan` 驱动首选与别名 `vk`，支持 `--renderer` / `ADVHD_RENDERER` / `config.txt`）。
 - **krkr**（`kernels/krkr/`）：源码为 krkrsdl3 `nx-vulkan` 分支（`fb55bdf`，对应
   `krkrsdl3_build_nx` 的 `cpp` 子模块）。改动：
   1. 新增 `BUILD_SHARED_KERNEL` 选项：Linux 下改为构建 `libkrkr_kernel.so`，排除 `sdl3_entry.cpp`，
@@ -164,8 +189,12 @@ vnrun "/mnt/E/KRKR/lilith/对魔忍阿莎姬完全版"          # → krkr（自
   2. 系统依赖适配（不再需要 vcpkg）：`cmake/compat/` 提供 `FindFFMPEG.cmake`、`JPEGConfig.cmake`、
      `libjpeg-turboConfig.cmake`、`VorbisConfig.cmake`、`OpusConfig.cmake`、`OpusFileConfig.cmake`；
      `third_party/plutovg`（静态构建，脚本自动编译）；`third_party/turbojpeg/turbojpeg.h`（对应系统 `libturbojpeg.so.0`）；
-     关闭 OpenGL 后端（`USE_RENDER_GL=OFF`，使用 Vulkan + 软件渲染），不依赖 glad；
-  3. `sdl3_app.cpp`：关闭 OpenGL 后端时补 `#include <GL/gl.h>`（FPS 覆盖层仍引用 GL 1.1 符号）；
+     开启 `USE_RENDER_GL=ON`（Vulkan + OpenGL/GLES3/GLES2 + 软件渲染），GL 入口改为运行时加载，不依赖 glad；
+  3. `cpp/core/render/backend/krkr_gl.{h,cpp}` + `GLRenderBackend.{h,cpp}` + `sdl3_app.cpp`：新增运行时 GL/GLES3/GLES2
+     分发与三种配置的 `GLRenderBackend`（shader 运行时生成，桌面 330 core/140、ES 3.0 300 es、ES 2.0 100；VAO、深度
+     renderbuffer、像素上传、mipmap 按配置适配；EBO 索引改 `GL_UNSIGNED_SHORT`，混合方程统一用 `glBlendEquationSeparate`）；
+     `-render=` 支持 `vulkan|gles3|gles2|opengl|software`，GL 上下文按 3.3→3.1→3.0 / ES 3.0 / ES 2.0 创建，并加入窗口→上下文→
+     后端的候选降级循环；
   4. `cmake_main.txt`：Linux 目标（共享库与独立可执行文件）均写 `-Wl,-rpath,/usr/lib/aarch64-linux-gnu`，
      避免加载 `/usr/local/lib` 下同名旧 `libSDL3.so.0`（该库无渲染支持）；强制 `FREETYPE_LIBRARY` 使用系统共享库
      （`/usr/local/lib/libfreetype.a` 非 PIC，无法链进 `.so`）；
@@ -173,7 +202,9 @@ vnrun "/mnt/E/KRKR/lilith/对魔忍阿莎姬完全版"          # → krkr（自
      （该分支原顺序导致 `-offscreen/-silent/-frames/-dump` 全部不生效，帧预算不退出）。
      入口壳在遇到 `-silent` 时提前设 `SDL_AUDIODRIVER=dummy`；
   6. `cpp/core/utils/TVPSettings.cpp`：Linux 下用 `/proc/self/exe` 的真实路径填 `TVPNativeExeName`，
-     独立可执行版以相对路径（`./krkrsdl3`）启动时也能正确定位 `Res/`，不再报 `Not supported media type ""`。
+     独立可执行版以相对路径（`./krkrsdl3`）启动时也能正确定位 `Res/`，不再报 `Not supported media type ""`；
+  7. `cpp/core/utils/TVPSettings.cpp`：`-render=` 解析与自动选择改为统一优先级
+     `vulkan → gles3 → gles2 → opengl → software`（保留 metal/d3d 平台后端优先与 aliases）。
 
 各内核原有文档：`kernels/lune/README.md`、`kernels/advhd/README.md`、`kernels/krkr/README.md`
 （以及 `kernels/lune/sdl3/README.md` 的逐版本开发记录）。许可证沿用各内核原仓库。
@@ -195,9 +226,18 @@ vnrun "/mnt/E/KRKR/lilith/对魔忍阿莎姬完全版"          # → krkr（自
 - 多游戏父目录（`/mnt/E/PC/WillPlus`、`/mnt/E/KRKR`）会列出全部候选并返回退出码 3，不会随意挑一个。
 - `vnrun -l` 列出三个内核及各自动态库绝对路径；`vnrun -L build/lib ...` 可从任意工作目录运行。
 
+渲染后端实测（X11 真实显示，Mesa 26.3.2 / Panfrost Mali-G610；SDL X11 视频驱动下 GLX/EGL 均可用）：
+
+- 自动优先级（不传渲染参数）：lune → `[render] backend=vulkan`；advhd → `renderer: vulkan (vulkan)`；krkr → `Selected Render: vulkan` / `[render] backend=vulkan`。
+- lune 强制 `SIM_RENDERER=vulkan|gles3|gles2|opengl|software`：5 种全部退出码 0，均写出 1,555,254 字节 BMP；gles3/gles2 走 SDL `opengles2` 驱动（`backend=gles3/gles2 (opengles2)`），opengl 走 `opengl`。
+- advhd 强制 `--renderer auto|vulkan|gles3|gles2|opengl|software`（`--autoplay --duration 2 --no-typewriter --shots`）：5 种全部退出码 0、各 3 张 1280×720 PNG；日志分别为 `renderer: vulkan (vulkan)`、`opengles2 (OpenGL ES 3.1 Mesa)`、`opengles2 (OpenGL ES 3.1 Mesa)`、`opengl (3.1 Mesa)`、`software (software)`。
+- krkr 强制 `-render=vulkan|gles3|gles2|opengl|software`（`-offscreen -silent -frames=N -render=<r> -dump=<png>`）：5 种全部退出码 0，无 shader/FBO 报错；420 帧截图 5 种后端 MD5 完全一致（`14012c73…`，33,398 字节 PNG）；1300 帧（标题画面，含文字/CG）vulkan / gles2 / opengl 截图 MD5 完全一致（`61e9d9fb…`，666,162 字节 PNG）；opengl 实际 `3.1 Mesa + GLSL 1.40`，gles3/gles2 实际 `OpenGL ES 3.1 + GLSL ES 3.10`，日志确认 `[GL] loaded ... entry points` 与 `OpenGL Profile: gles3/gles2/opengl`。
+- krkr 自动在 `SDL_VIDEODRIVER=dummy` 下：依次输出 `Render backend 'vulkan/gles3/gles2/opengl' unavailable, trying next`，落到 `SWRender Backend: software`、`[render] backend=software`，仍正常出图（33,104 字节 PNG），验证回退顺序。
+
 ## 已知限制
 
-- krkr 内核只编了 Vulkan 与 software 渲染后端（`USE_RENDER_GL=OFF`，未引入 glad）；需要 OpenGL 后端时可另行接入 glad 后开启。
+- krkr 的 `opengl` 需要 OpenGL ≥ 3.0 Core（Mali-G610/Panfrost 实测 3.1 + GLSL 1.40；3.3 Core 会回退到 3.1/3.0）；`gles2` 依赖 `GL_OES_vertex_array_object`（或核心 VAO），两者都无时该候选会被跳过并继续降级；GLES2 下 NPOT 纹理不做 mipmap（线性过滤）。`SDL_VIDEODRIVER=dummy` 等无 GL 的视频驱动只能落 `software`。
+- krkr 的 GL 后端在运行时加载入口（`SDL_GL_GetProcAddress` 为主，`dlopen("libEGL.so.1"/"libGL.so.1")` 兜底），Linux 上使用的 `libEGL`/`libGL`/`libGLESv2` 由 SDL3 的视频驱动负责加载；Switch/Android 的其它平台入口未改写（仅 Linux 实测）。
 - krkr 源码取自 `nx-vulkan` 分支（`fb55bdf`）；若之后换用其它分支，可能需要重新核对 `krkr_kernel_entry.cpp` 与
   `sdl3_app.cpp` 中的两处入口/初始化顺序适配。
 - 三个内核共享同一进程的 SDL3，一次只加载一个内核；不支持在同一进程内切换内核。

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 用系统依赖构建 krkrsdl3（Vulkan + 软件渲染；不依赖 vcpkg / glad）
+# 用系统依赖构建 krkrsdl3（Vulkan + OpenGL/GLES3/GLES2 + 软件渲染；不依赖 vcpkg / glad）
 #
 # 用法:
 #   scripts/build_krkr.sh           # 默认 shared：合并仓库用的内核动态库
@@ -57,7 +57,7 @@ cmake -S "$KRKR" -B "$BUILD" -G Ninja \
     -DLINUX=ON \
     "$SHARED_FLAG" \
     -DUSE_FFMPEG=ON \
-    -DUSE_RENDER_GL=OFF \
+    -DUSE_RENDER_GL=ON \
     -DUSE_RENDER_VK=ON \
     -DFREETYPE_LIBRARY=/usr/lib/aarch64-linux-gnu/libfreetype.so \
     -DFREETYPE_LIBRARY_RELEASE=/usr/lib/aarch64-linux-gnu/libfreetype.so \

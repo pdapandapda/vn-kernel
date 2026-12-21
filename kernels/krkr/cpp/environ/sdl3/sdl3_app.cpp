@@ -39,19 +39,10 @@ static void StopPresentThread();
 #include "switch_config.h"
 
 #include "backend/SWRenderBackend.h"
+// 运行时分发 GL 入口（替代 glad；同时覆盖 OpenGL / GLES3 / GLES2）
+#include "backend/krkr_gl.h"
 #ifdef _KRKRSDL3_USE_OPENGL
-#ifdef _KRKRSDL3_GL
-#include "glad/glad.h"
-#elif defined(_KRKRSDL3_GLES)
-#include "glad/glad_egl.h"
-#endif
 #include "backend/GLRenderBackend.h"
-#else
-// 合并仓库：关闭 OpenGL 后端（仅 Vulkan/软件）时，FPS 覆盖层仍引用 GL 1.1 状态函数，
-// 这里补系统 GL 头（Linux 链接 -lGL），避免 glad 依赖。
-#if !defined(_KRKRSDL3_SWITCH) && !defined(_KRKRSDL3_EMSCRIPTEN) && (defined(_KRKRSDL3_LINUX) || defined(_KRKRSDL3_WINDOWS) || defined(_KRKRSDL3_MACOS))
-#include <GL/gl.h>
-#endif
 #endif
 #ifdef _KRKRSDL3_USE_VULKAN
 #ifndef _KRKRSDL3_SWITCH
@@ -118,13 +109,19 @@ static void TVPShimWindowSizeInPixels(int* w, int* h)
 // 是"当前绑定的 FBO"，合成结束时若还停在 layer target 上就会画到离屏缓冲里。
 // 两个 GPU 后端都改走后端覆盖层（opengl 见 GLRenderBackend::Overlay*），
 // 坐标语义统一、光标也能用同一份 default.cur 位图。
+// 使用 GLRenderBackend 的运行时 GL 配置（其余同名判断也走这里）
+static bool TVPIsGLRenderer(const std::string& name)
+{
+    return name == "opengl" || name == "gles3" || name == "gles2";
+}
+
 static bool TVPUseBackendOverlay()
 {
     krkrsdl3::iTVPRenderBackend* be = krkrsdl3::TVPGetRenderBackend();
     if (be == nullptr)
         return false;
     const std::string name = be->GetName();
-    return name == "vulkan" || name == "opengl";
+    return name == "vulkan" || TVPIsGLRenderer(name);
 }
 
 // 按后端名创建窗口（尺寸来自 TVPSettings，-window=WxH 可配置）
@@ -147,7 +144,7 @@ static bool TVPCreateWindowForBackend(const std::string& renderer)
     // 否则 SDL_CreateWindow 会以 "EGL not initialized" 失败——连 software
     // 后端也一样。opengl 路径本来靠 SDL_WINDOW_OPENGL 内部加载，这里统一
     // 提前初始化。
-    if ((renderer != "opengl") && !SDL_GL_LoadLibrary(NULL))
+    if (!TVPIsGLRenderer(renderer) && !SDL_GL_LoadLibrary(NULL))
     {
         TVPConsoleLog("Switch: SDL_GL_LoadLibrary (EGL init) failed: %s", SDL_GetError());
         return false;
@@ -167,7 +164,7 @@ static bool TVPCreateWindowForBackend(const std::string& renderer)
     flags |= SDL_WINDOW_FULLSCREEN;
     flags &= ~SDL_WINDOW_RESIZABLE;
 #endif
-    if (renderer == "opengl")
+    if (TVPIsGLRenderer(renderer))
         flags |= SDL_WINDOW_OPENGL;
     else if (renderer == "vulkan")
     {
@@ -203,42 +200,62 @@ static bool TVPInitRenderBackend()
 {
     if (false) { }
 #ifdef _KRKRSDL3_USE_OPENGL
-    if (TVPSettings.renderer == "opengl")
+    if (TVPIsGLRenderer(TVPSettings.renderer))
     {
-#ifdef _KRKRSDL3_GL
-        // 使用opengl3.3
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-#elif defined(_KRKRSDL3_GLES)
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-#endif
-        tvp_glContext = SDL_GL_CreateContext(tvp_window);
+        const std::string r = TVPSettings.renderer;
+        tvp_glContext = NULL;
+        int profile = krkrsdl3::KRKR_GL_DESKTOP;
+        if (r == "opengl")
+        {
+            // 桌面 OpenGL：优先 3.3 Core；Mali-G610(Panfrost) 最高 3.1，回退 3.1 Core / 3.0
+            struct { int major, minor, profileMask; } attempts[] = {
+                {3, 3, SDL_GL_CONTEXT_PROFILE_CORE},
+                {3, 1, SDL_GL_CONTEXT_PROFILE_CORE},
+                {3, 0, 0},
+            };
+            for (const auto& a : attempts)
+            {
+                SDL_GL_ResetAttributes();
+                SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, a.major);
+                SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, a.minor);
+                if (a.profileMask)
+                    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, a.profileMask);
+                tvp_glContext = SDL_GL_CreateContext(tvp_window);
+                if (tvp_glContext)
+                {
+                    SDL_Log("[GL] desktop OpenGL context %d.%d created", a.major, a.minor);
+                    break;
+                }
+                SDL_Log("[GL] OpenGL %d.%d context unavailable: %s", a.major, a.minor,
+                        SDL_GetError());
+            }
+            profile = krkrsdl3::KRKR_GL_DESKTOP;
+        }
+        else
+        {
+            profile = (r == "gles3") ? krkrsdl3::KRKR_GL_ES3 : krkrsdl3::KRKR_GL_ES2;
+            SDL_GL_ResetAttributes();
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,
+                                profile == krkrsdl3::KRKR_GL_ES3 ? 3 : 2);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+            tvp_glContext = SDL_GL_CreateContext(tvp_window);
+            if (!tvp_glContext)
+                SDL_Log("[GL] %s context unavailable: %s", r.c_str(), SDL_GetError());
+        }
         if (tvp_glContext == NULL)
-        {
-            SDL_Log("Failed to create GL context: %s", SDL_GetError());
             return false;
-        }
-        // 使用SDL3上下文
-#if !defined(_KRKRSDL3_EMSCRIPTEN)
-#if defined(_KRKRSDL3_GL)
-        if (!gladLoadGLLoader((GLADloadproc)SDL_GL_GetProcAddress))
-#elif defined(_KRKRSDL3_GLES)
-        if (!gladLoadEGLLoader((GLADloadproc)SDL_GL_GetProcAddress))
-#else
-        if (false)
-#endif
-        {
-            SDL_Log("Failed to initialize GLAD");
-            return false;
-        }
-#endif
         SDL_GL_MakeCurrent(tvp_window, tvp_glContext);
+        if (!krkrsdl3::krkr_gl_load(profile))
+        {
+            SDL_Log("[GL] failed to load %s entry points", r.c_str());
+            SDL_GL_DestroyContext(tvp_glContext);
+            tvp_glContext = NULL;
+            return false;
+        }
         SDL_GL_SetSwapInterval(TVPSettings.vsync);
-        // GL相关信息初始化
-        krkrsdl3::TVPSetRenderBackend(new krkrsdl3::GLRenderBackend());
+        // GL 相关信息初始化
+        krkrsdl3::TVPSetRenderBackend(new krkrsdl3::GLRenderBackend(r.c_str()));
         krkrsdl3::fetchGLInfo();
     }
 #endif
@@ -313,8 +330,10 @@ static bool TVPInitRenderBackend()
 #endif
     else
     {
-        // SDL模拟软渲染器，虽然可能选择GPU，但对于App来说是软渲染
-        tvp_renderer = SDL_CreateRenderer(tvp_window, NULL);
+        // SDL 软件渲染器（显式指定 "software"，避免无 GL 窗口落到其它驱动）
+        tvp_renderer = SDL_CreateRenderer(tvp_window, "software");
+        if (tvp_renderer == NULL)
+            tvp_renderer = SDL_CreateRenderer(tvp_window, NULL);
         if (tvp_renderer == NULL)
         {
             SDL_Log("Failed to create SDL renderer: %s", SDL_GetError());
@@ -633,25 +652,70 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
     }
 #endif
 
-    SDL_Log("[DEBUG] Step 4: TVPCreateWindowForBackend(%s)...", TVPSettings.renderer.c_str());
-    if (!TVPCreateWindowForBackend(TVPSettings.renderer))
+    // 渲染后端按优先级依次尝试：vulkan → gles3 → gles2 → opengl → software。
+    // TVPSettings.renderer 是先选中的候选（-render= 指定或自动优先）；失败后按
+    // 顺序继续尝试更低的候选，最后由 software 保底。
     {
-        SDL_Log("Window creation failed for renderer %s, falling back to software.",
-                TVPSettings.renderer.c_str());
-        TVPSettings.renderer = "software";
-        if (!TVPCreateWindowForBackend(TVPSettings.renderer))
+        const std::vector<std::string> available = krkrsdl3::TVPListRenderBackends();
+        auto hasBackend = [&available](const char* name) {
+            for (const auto& s : available)
+                if (s == name) return true;
+            return false;
+        };
+        static const char* const kOrder[] = {"vulkan", "gles3", "gles2", "opengl", "software"};
+        int startIdx = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            if (TVPSettings.renderer == kOrder[i])
+            {
+                startIdx = i;
+                break;
+            }
+        }
+        std::vector<std::string> candidates;
+        for (int i = startIdx; i < 5; i++)
+        {
+            if (hasBackend(kOrder[i]))
+                candidates.emplace_back(kOrder[i]);
+        }
+        if (candidates.empty() || candidates.front() != TVPSettings.renderer)
+            candidates.insert(candidates.begin(), TVPSettings.renderer);
+
+        bool inited = false;
+        for (const auto& cand : candidates)
+        {
+            TVPSettings.renderer = cand;
+            SDL_Log("[DEBUG] Step 4: TVPCreateWindowForBackend(%s)...", cand.c_str());
+            if (TVPCreateWindowForBackend(cand) && TVPInitRenderBackend())
+            {
+                inited = true;
+                break;
+            }
+            SDL_Log("Render backend '%s' unavailable, trying next", cand.c_str());
+            krkrsdl3::TVPShutdownRenderBackend();
+            if (tvp_glContext)
+            {
+                SDL_GL_DestroyContext(tvp_glContext);
+                tvp_glContext = NULL;
+            }
+            if (tvp_renderer)
+            {
+                SDL_DestroyRenderer(tvp_renderer);
+                tvp_renderer = NULL;
+            }
+            if (tvp_window)
+            {
+                SDL_DestroyWindow(tvp_window);
+                tvp_window = NULL;
+            }
+            SDL_GL_ResetAttributes();
+        }
+        if (!inited)
+        {
+            SDL_Log("No render backend could be initialized");
             return SDL_APP_FAILURE;
-    }
-    // 渲染后端（失败时回退软渲染）
-    if (!TVPInitRenderBackend())
-    {
-        SDL_Log("Render backend '%s' init failed, falling back to software.", TVPSettings.renderer.c_str());
-        krkrsdl3::TVPShutdownRenderBackend();
-        SDL_DestroyWindow(tvp_window);
-        tvp_window = NULL;
-        TVPSettings.renderer = "software";
-        if (!TVPCreateWindowForBackend(TVPSettings.renderer) || !TVPInitRenderBackend())
-            return SDL_APP_FAILURE;
+        }
+        SDL_Log("[render] backend=%s", TVPSettings.renderer.c_str());
     }
 
     // 初始化时不显示（Switch+Vulkan 无 SDL 窗口，跳过）
@@ -1974,7 +2038,7 @@ static void PresentThreadMain()
     // opengl 路径：本线程必须先拿到 GL 上下文。拿不到就直接退出并置不可用，
     // 主线程下一帧会停掉呈现线程、退回单线程渲染。
     if (krkrsdl3::TVPGetRenderBackend() &&
-        std::string(krkrsdl3::TVPGetRenderBackend()->GetName()) == "opengl" &&
+        TVPIsGLRenderer(std::string(krkrsdl3::TVPGetRenderBackend()->GetName())) &&
         !TVPEnsureGLContextCurrent())
     {
         SDL_Log("[PRESENT] GL context unavailable on present thread, falling back");
