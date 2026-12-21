@@ -300,6 +300,7 @@ pe_util.py vm.py ...   逆向辅助脚本（exe 地址映射、VM 试验、资�
 - 2018 作《巨乳エルフ母娘催眠》按攻略走通全部 6 个结局，保留存档位于 `saves/jv_saimin/`；最终 CG 1632/1632、HSC 80/80、EXTRA 100%。
 - 资源 patch：提取汉化 exe 内嵌 `srp_2.pac` 到游戏目录 `patch/` 后，`N0_0010_010` 加载顺序为 `srp.pac(361)` + `patch/srp_2.pac(362)`、配置源取 `patch/srp_2.pac`，对白显示正常简体中文；清空 `patch/` 后回退原 `srp.pac` 并显示日文原文。
 - 渲染后端：默认选择为 `vulkan`；`SIM_RENDERER=gles3/gles2/opengl/software` 与 `SDL_RENDER_DRIVER=opengles2` 均实测正常并输出截图；无 GPU 的 `SDL_VIDEODRIVER=dummy` 自动落到 `software` 正常出帧。
+- 表情合成白色接缝修复：GRP 表情/立绘图层全透明像素的 RGB 为纯白，角色鉴赏 0.43× 缩放时双线性采样把白色混进边缘；`grpimg.c` 解码后对 alpha=0 像素做邻域颜色外扩，桐華/裸/照れる 角色鉴赏与三作场景回归均无白边。
 
 ## 开发记录
 

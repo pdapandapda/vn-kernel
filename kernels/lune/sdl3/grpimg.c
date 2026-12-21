@@ -195,6 +195,49 @@ static uint8_t *grp_decode_a2(const uint8_t *src, uint32_t L, uint32_t *out_len)
     return ob;
 }
 
+/* The GRP colour planes store arbitrary RGB (often pure white) in fully
+   transparent pixels: expression overlays are sparse patches whose alpha=0
+   area was filled with white.  Straight-alpha textures are sampled with
+   bilinear filtering when sprites are scaled (e.g. character viewer at
+   ~0.43x), so the transparent white neighbours get interpolated into the
+   edge colour and produce the bright outline/seam around face parts.
+   Bleed colour from adjacent visible texels into alpha=0 texels (keeping
+   straight alpha and the normal BLEND mode); a 1-texel rim is all the
+   bilinear tap can reach, and leaving alpha untouched keeps the coverage
+   identical while removing the white fringe. */
+static void bleed_transparent_rgb(uint8_t *rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            uint8_t *p = rgba + ((size_t)y * (size_t)w + (size_t)x) * 4;
+            if (p[3] != 0) continue;
+            unsigned sr = 0, sg = 0, sb = 0, sw = 0;
+            for (int dy = -1; dy <= 1; dy++) {
+                int ny = y + dy;
+                if (ny < 0 || ny >= h) continue;
+                const uint8_t *row = rgba + (size_t)ny * (size_t)w * 4;
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (dx == 0 && dy == 0) continue;
+                    int nx = x + dx;
+                    if (nx < 0 || nx >= w) continue;
+                    const uint8_t *q = row + (size_t)nx * 4;
+                    unsigned a = q[3];
+                    if (a == 0) continue;
+                    sr += (unsigned)q[0] * a;
+                    sg += (unsigned)q[1] * a;
+                    sb += (unsigned)q[2] * a;
+                    sw += a;
+                }
+            }
+            if (sw) {
+                p[0] = (uint8_t)((sr + sw / 2) / sw);
+                p[1] = (uint8_t)((sg + sw / 2) / sw);
+                p[2] = (uint8_t)((sb + sw / 2) / sw);
+            }
+        }
+    }
+}
+
 int ui_load(const char *name, Image *out) {
     memset(out, 0, sizeof(*out));
     for (int pi = 0; pi < g_npacs; pi++) {
@@ -256,6 +299,7 @@ int ui_load(const char *name, Image *out) {
             }
         }
         for (int c = 0; c < 4; c++) free(chs[c]);
+        if (has_alpha) bleed_transparent_rgb(rgba, W, H);
         out->w = W; out->h = H;
         out->place_x = w8; out->place_y = w12;
         out->place_top = ch - w14;
