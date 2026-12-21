@@ -2,14 +2,17 @@
 # 从 GitHub 拉取上游内核更新并合并进本仓库（git subtree）。
 #
 # 用法:
-#   scripts/sync_upstream.sh                 # 依次同步全部四个通道
+#   scripts/sync_upstream.sh                 # 依次同步全部通道
 #   scripts/sync_upstream.sh lune advhd      # 只同步指定通道
 #
 # 通道与远端（git remote -v）:
-#   lune      kernels/lune       ← lune     main        pdapandapda/lune-emu
-#   advhd     kernels/advhd      ← advhd    main        pdapandapda/advhd-emu
-#   krkr      kernels/krkr       ← krkr     main        pdapandapda/krkrsdl3_build_nx
-#   krkr-src  kernels/krkr/cpp   ← krkr-src nx-vulkan   pdapandapda/krkrsdl3
+#   lune      kernels/lune       ← lune     main                    pdapandapda/lune-emu
+#   advhd     kernels/advhd      ← advhd    main                    pdapandapda/advhd-emu
+#   krkr      kernels/krkr       ← krkr     main                    pdapandapda/krkrsdl3_build_nx
+#   krkr-src  kernels/krkr/cpp   ← krkr-src nx-vulkan               pdapandapda/krkrsdl3
+#   yuris     kernels/yuris      ← yuris    master                  pdapandapda/yuris-kernel
+#   siglus    kernels/siglus     ← siglus   main                    pdapandapda/siglus_rs
+#   artemis   kernels/artemis    ← artemis  feat/linux-desktop-port pdapandapda/artemis-compat
 #
 # 合并冲突按普通 git merge 处理：解决后 git add <文件> && git commit。
 set -euo pipefail
@@ -29,15 +32,24 @@ sync_one() {
         krkr-src)
             git subtree pull --prefix=kernels/krkr/cpp krkr-src nx-vulkan \
                 -m "Sync upstream krkrsdl3 nx-vulkan" ;;
+        yuris)
+            git subtree pull --prefix=kernels/yuris yuris master \
+                -m "Sync upstream yuris-kernel master" ;;
+        siglus)
+            git subtree pull --prefix=kernels/siglus siglus main \
+                -m "Sync upstream siglus_rs main" ;;
+        artemis)
+            git subtree pull --prefix=kernels/artemis artemis feat/linux-desktop-port \
+                -m "Sync upstream artemis-compat feat/linux-desktop-port" ;;
         *)
-            echo "未知通道: $1（可选: lune | advhd | krkr | krkr-src）" >&2
+            echo "未知通道: $1（可选: lune | advhd | krkr | krkr-src | yuris | siglus | artemis）" >&2
             return 2 ;;
     esac
 }
 
 targets=("$@")
 if [ "${#targets[@]}" -eq 0 ]; then
-    targets=(lune advhd krkr krkr-src)
+    targets=(lune advhd krkr krkr-src yuris siglus artemis)
 fi
 
 for t in "${targets[@]}"; do

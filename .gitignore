@@ -12,3 +12,6 @@ kernels/krkr/third_party/plutovg/prefix/
 *.swp
 .workbuddy/
 kernels/krkr/build-linux-exe/
+kernels/yuris/target/
+kernels/siglus/target/
+kernels/artemis/build/

@@ -1,8 +1,11 @@
 /*
- * vnrun - unified frontend for the lune / advhd / krkr emulator kernels.
+ * vnrun - unified frontend for the lune / advhd / krkr / yuris / siglus /
+ * artemis emulator kernels.
  *
  * It inspects the game path, decides which engine kernel understands it,
  * dlopen()s the matching kernel shared library and calls its run() entry.
+ * (The yuris / siglus / artemis libraries are thin exec wrappers around their
+ * standalone runtime executables but expose the same vn_kernel_api ABI.)
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -31,6 +34,12 @@ static const kernel_desc g_kernels[] = {
      "AdvHD (WillPlus) .arc/.ws2 script engine  [advhd-emu]"},
     {"krkr",  "libkrkr_kernel.so",  "KiriKiri",
      "KiriKiri (吉里吉里) .xp3 script engine  [krkrsdl3]"},
+    {"yuris", "libyuris_kernel.so", "YU-RIS",
+     "YU-RIS .ypf script engine  [yuris-kernel]"},
+    {"siglus", "libsiglus_kernel.so", "Siglus",
+     "SiglusEngine / RealLive / AVG32 / UK2  [siglus_rs]"},
+    {"artemis", "libartemis_kernel.so", "Artemis",
+     "Artemis Engine .pfs runtime  [artemis-compat]"},
 };
 #define KERNEL_COUNT ((int)(sizeof(g_kernels) / sizeof(g_kernels[0])))
 
@@ -136,6 +145,37 @@ static void score_dir(const char *dir, int scores[KERNEL_COUNT])
     } else if (dir_has_suffix(dir, ".xp3", NULL, 0)) {
         scores[2] = 80;
     }
+
+    /* 3 = yuris (YU-RIS .ypf；常见于根目录 data.ypf 或 pac 子目录) */
+    {
+        char pac[PATH_MAX];
+        pac[0] = '\0';
+        if (snprintf(pac, sizeof(pac), "%s/pac", dir) >= (int)sizeof(pac))
+            pac[0] = '\0';
+        if (jexists(dir, "data.ypf")) {
+            scores[3] = 95;
+        } else if (dir_has_suffix(dir, ".ypf", NULL, 0)) {
+            scores[3] = 85;
+        } else if (pac[0] && is_dir(pac) && dir_has_suffix(pac, ".ypf", NULL, 0)) {
+            scores[3] = 85;
+        }
+        if (scores[3] > 0 && jexists(dir, "yscfg.dat"))
+            scores[3] += 5;
+    }
+
+    /* 4 = siglus (SiglusEngine: Scene.pck / Gameexe.dat|ini) */
+    if (jexists(dir, "Scene.pck")) {
+        scores[4] = jexists(dir, "Gameexe.dat") ? 98 : 95;
+    } else if (jexists(dir, "Gameexe.dat") || jexists(dir, "Gameexe.ini")) {
+        scores[4] = 80;
+    }
+
+    /* 5 = artemis (Artemis Engine: root.pfs 或其它 *.pfs) */
+    if (jexists(dir, "root.pfs")) {
+        scores[5] = 95;
+    } else if (dir_has_suffix(dir, ".pfs", NULL, 0)) {
+        scores[5] = 85;
+    }
 }
 
 static void set_result(detect_result *r, int idx, int score, const char *target)
@@ -193,6 +233,18 @@ static detect_result detect_file(const char *path)
                (len > 4 && strcasecmp(base + len - 4, ".pna") == 0)) {
         r.id = "advhd";
         r.score = 80;
+        snprintf(r.target, sizeof(r.target), "%s", path);
+    } else if (len > 4 && strcasecmp(base + len - 4, ".ypf") == 0) {
+        r.id = "yuris";
+        r.score = strcasecmp(base, "data.ypf") == 0 ? 100 : 90;
+        snprintf(r.target, sizeof(r.target), "%s", path);
+    } else if (len > 4 && strcasecmp(base + len - 4, ".pck") == 0) {
+        r.id = "siglus";
+        r.score = strcasecmp(base, "Scene.pck") == 0 ? 100 : 85;
+        snprintf(r.target, sizeof(r.target), "%s", path);
+    } else if (len > 4 && strcasecmp(base + len - 4, ".pfs") == 0) {
+        r.id = "artemis";
+        r.score = strcasecmp(base, "root.pfs") == 0 ? 100 : 90;
         snprintf(r.target, sizeof(r.target), "%s", path);
     }
     return r;
@@ -315,7 +367,8 @@ static void usage(FILE *f)
         "统一前端会识别 <路径> 属于哪种引擎，dlopen 对应内核动态库并调用它。\n"
         "\n"
         "选项（必须写在 <路径> 之前）:\n"
-        "  -k, --kernel <id>    强制使用指定内核（不再自动识别）: lune | advhd | krkr\n"
+        "  -k, --kernel <id>    强制使用指定内核（不再自动识别）:\n"
+        "                       lune | advhd | krkr | yuris | siglus | artemis\n"
         "  -p, --probe          只打印识别结果，不启动内核\n"
         "  -L, --libdir <dir>   指定内核动态库所在目录（默认: 程序同级/../lib）\n"
         "  -l, --list           列出所有内核及其动态库状态\n"
@@ -325,19 +378,22 @@ static void usage(FILE *f)
         "  %s \"<游戏目录>\"                          # advhd: 自动追加游戏目录\n"
         "  %s \"<游戏目录>\" --autoplay --no-audio   # 其余参数原样转发给内核\n"
         "  %s \"<目录>/data.xp3\" -render=vulkan\n"
+        "  %s \"<目录>\" --mode headless --frames 60 --shot out.png   # yuris\n"
+        "  %s \"<目录>\" --capture-png out.png --exit-after-capture # siglus\n"
+        "  %s \"<目录>\" --snapshot out.png@60 --frames 60           # artemis\n"
         "\n"
         "环境变量: VN_KERNEL_DIR 覆盖默认动态库目录\n",
-        g_prog, g_prog, g_prog, g_prog);
+        g_prog, g_prog, g_prog, g_prog, g_prog, g_prog, g_prog);
 }
 
 static void print_list(const char *libdir_override)
 {
-    printf("%-6s %-9s %-16s %s\n", "ID", "引擎", "动态库", "说明");
+    printf("%-8s %-9s %-22s %s\n", "ID", "引擎", "动态库", "说明");
     for (int i = 0; i < KERNEL_COUNT; i++) {
         const kernel_desc *k = &g_kernels[i];
         char lib[PATH_MAX], tried[2048];
         int ok = find_kernel_lib(k, libdir_override, lib, sizeof(lib), tried, sizeof(tried));
-        printf("%-6s %-9s %-16s %s\n", k->id, k->name, k->lib, k->description);
+        printf("%-8s %-9s %-22s %s\n", k->id, k->name, k->lib, k->description);
         printf("       库状态: %s\n", ok ? lib : "(未找到)");
         if (!ok) printf("       已查找:\n%s", tried);
     }
@@ -388,7 +444,7 @@ int main(int argc, char **argv)
 
     if (force_kernel) {
         if (!find_kernel_desc(force_kernel)) {
-            fprintf(stderr, "%s: 未知内核 '%s'（可选: lune | advhd | krkr）\n", g_prog, force_kernel);
+            fprintf(stderr, "%s: 未知内核 '%s'（可选: lune | advhd | krkr | yuris | siglus | artemis）\n", g_prog, force_kernel);
             return 2;
         }
     }
@@ -431,7 +487,7 @@ int main(int argc, char **argv)
                     fprintf(stderr, "  [%s] %s\n", g_cand_id[c], g_cand_path[c]);
             } else {
                 fprintf(stderr, "%s: 无法识别该路径属于哪种模拟器内核:\n  %s\n"
-                                "可用 -k lune|advhd|krkr 强制指定。\n", g_prog, abs_path);
+                                "可用 -k lune|advhd|krkr|yuris|siglus|artemis 强制指定。\n", g_prog, abs_path);
             }
             return 3;
         }

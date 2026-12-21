@@ -1,11 +1,14 @@
-# 三内核统一启动器（lune / advhd / krkr）
+# 六内核统一启动器（lune / advhd / krkr / yuris / siglus / artemis）
 #
-#   make            构建统一前端 + 三个内核动态库到 build/
+#   make            构建统一前端 + 六个内核动态库到 build/
 #   make frontend   只构建 build/bin/vnrun
 #   make lune       只构建 build/lib/liblune_kernel.so
 #   make advhd      只构建 build/lib/libadvhd_kernel.so
 #   make krkr       只构建 build/lib/libkrkr_kernel.so（首次编译 krkr 约需几分钟）
-#   make install    安装 vnrun 到 $(BINDIR)，内核库到 $(VN_LIBDIR)
+#   make yuris      只构建 build/lib/libyuris_kernel.so + yu-cli（Rust）
+#   make siglus     只构建 build/lib/libsiglus_kernel.so + siglus_engine（Rust）
+#   make artemis    只构建 build/lib/libartemis_kernel.so + artemis-linux（C++）
+#   make install    安装 vnrun 到 $(BINDIR)，内核库/运行程序到 $(VN_LIBDIR)
 #   make clean      清理构建产物
 
 ROOT      := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
@@ -17,12 +20,15 @@ PREFIX    ?= /usr/local
 VN_LIBDIR ?= $(PREFIX)/lib/vn-kernel
 
 KRKR_DIR   := $(ROOT)/kernels/krkr
+YURIS_DIR  := $(ROOT)/kernels/yuris
+SIGLUS_DIR := $(ROOT)/kernels/siglus
+ARTEMIS_DIR := $(ROOT)/kernels/artemis
 
-.PHONY: all kernels frontend lune advhd krkr krkr-exe clean install uninstall sync-upstream
+.PHONY: all kernels frontend lune advhd krkr krkr-exe yuris siglus artemis clean install uninstall sync-upstream
 
 all: frontend kernels
 
-kernels: lune advhd krkr
+kernels: lune advhd krkr yuris siglus artemis
 
 frontend: $(BINDIR)/vnrun
 # krkr 内核通过 TVPNativeExeDir + "Res/" 查找 DroidSansFallback.ttf / default.cur，
@@ -60,10 +66,36 @@ $(LIBDIR)/libkrkr_kernel.so: $(ROOT)/scripts/build_krkr.sh $(ROOT)/include/vn_ke
 krkr-exe:
 	bash $(ROOT)/scripts/build_krkr.sh exe
 
+# ---------------- yuris / siglus / artemis ----------------
+# 三个内核的运行程序独立可执行（Rust / C++），本仓库用 wrappers/exec_kernel.c
+# 把它们封装成导出同一 vn_kernel_api 的 *.so（execv 转发）；执行文件与 .so
+# 放在同一目录（build/lib 或安装后的 $(VN_LIBDIR)）。
+YURIS_SRC := $(ROOT)/scripts/build_yuris.sh $(ROOT)/wrappers/exec_kernel.c $(ROOT)/include/vn_kernel.h \
+	$(YURIS_DIR)/Cargo.toml $(YURIS_DIR)/Cargo.lock \
+	$(shell find $(YURIS_DIR)/crates -type f \( -name '*.rs' -o -name 'Cargo.toml' \) 2>/dev/null)
+SIGLUS_SRC := $(ROOT)/scripts/build_siglus.sh $(ROOT)/wrappers/exec_kernel.c $(ROOT)/include/vn_kernel.h \
+	$(SIGLUS_DIR)/Cargo.toml $(SIGLUS_DIR)/Cargo.lock \
+	$(shell find $(SIGLUS_DIR)/crates $(SIGLUS_DIR)/vendor -type f \( -name '*.rs' -o -name 'Cargo.toml' -o -name '*.wgsl' -o -name '*.glsl' \) 2>/dev/null)
+ARTEMIS_SRC := $(ROOT)/scripts/build_artemis.sh $(ROOT)/wrappers/exec_kernel.c $(ROOT)/include/vn_kernel.h \
+	$(ARTEMIS_DIR)/CMakeLists.txt \
+	$(shell find $(ARTEMIS_DIR)/src $(ARTEMIS_DIR)/cmake $(ARTEMIS_DIR)/third_party -type f 2>/dev/null)
+
+yuris: $(LIBDIR)/libyuris_kernel.so
+$(LIBDIR)/libyuris_kernel.so: $(YURIS_SRC) | $(LIBDIR)
+	bash $(ROOT)/scripts/build_yuris.sh
+
+siglus: $(LIBDIR)/libsiglus_kernel.so
+$(LIBDIR)/libsiglus_kernel.so: $(SIGLUS_SRC) | $(LIBDIR)
+	bash $(ROOT)/scripts/build_siglus.sh
+
+artemis: $(LIBDIR)/libartemis_kernel.so
+$(LIBDIR)/libartemis_kernel.so: $(ARTEMIS_SRC) | $(LIBDIR)
+	bash $(ROOT)/scripts/build_artemis.sh
+
 $(BINDIR) $(LIBDIR):
 	mkdir -p $@
 
-# ---------------- 上游同步（git subtree → GitHub 三个仓库/四个分支） ----------------
+# ---------------- 上游同步（git subtree → GitHub 上游仓库/分支） ----------------
 sync-upstream:
 	bash $(ROOT)/scripts/sync_upstream.sh $(CHANNELS)
 
@@ -76,14 +108,27 @@ install: all
 	install -m 755 $(LIBDIR)/liblune_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
 	install -m 755 $(LIBDIR)/libadvhd_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
 	install -m 755 $(LIBDIR)/libkrkr_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
+	install -m 755 $(LIBDIR)/libyuris_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
+	install -m 755 $(LIBDIR)/libsiglus_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
+	install -m 755 $(LIBDIR)/libartemis_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
+	install -m 755 $(LIBDIR)/yu-cli "$(DESTDIR)$(VN_LIBDIR)/yu-cli"
+	install -m 755 $(LIBDIR)/siglus_engine "$(DESTDIR)$(VN_LIBDIR)/siglus_engine"
+	install -m 755 $(LIBDIR)/artemis-linux "$(DESTDIR)$(VN_LIBDIR)/artemis-linux"
 
 uninstall:
 	rm -f "$(DESTDIR)$(PREFIX)/bin/vnrun" \
 	      "$(DESTDIR)$(VN_LIBDIR)/liblune_kernel.so" \
 	      "$(DESTDIR)$(VN_LIBDIR)/libadvhd_kernel.so" \
-	      "$(DESTDIR)$(VN_LIBDIR)/libkrkr_kernel.so"
+	      "$(DESTDIR)$(VN_LIBDIR)/libkrkr_kernel.so" \
+	      "$(DESTDIR)$(VN_LIBDIR)/libyuris_kernel.so" \
+	      "$(DESTDIR)$(VN_LIBDIR)/libsiglus_kernel.so" \
+	      "$(DESTDIR)$(VN_LIBDIR)/libartemis_kernel.so" \
+	      "$(DESTDIR)$(VN_LIBDIR)/yu-cli" \
+	      "$(DESTDIR)$(VN_LIBDIR)/siglus_engine" \
+	      "$(DESTDIR)$(VN_LIBDIR)/artemis-linux"
 
 clean:
 	rm -rf $(BUILD)
 	$(MAKE) -C $(ROOT)/kernels/lune/sdl3 clean
 	rm -rf $(ROOT)/kernels/advhd/build $(KRKR_DIR)/build-linux $(KRKR_DIR)/build-linux-exe $(KRKR_DIR)/third_party/plutovg/build
+	rm -rf $(YURIS_DIR)/target $(SIGLUS_DIR)/target $(ARTEMIS_DIR)/build
