@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-labelledby="title desc">
+<title id="title">artemis-compat 渲染架构</title>
+<desc id="desc">虚线表示宿主帧调用时序，实线表示图层、纹理与 FBO 数据流。E-mote 在 RunEnterFrame 阶段生成 Stage Mask；Compositor.Draw 递归绘制图层和效果组到 Scene FBO，再分别用于旧帧捕获、快照读回和宿主呈现。</desc>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#8B949E"/></marker></defs>
+<rect width="1280" height="720" fill="#0D1117"/>
+<g font-family="-apple-system,BlinkMacSystemFont,Segoe UI,PingFang SC,Noto Sans CJK SC,Microsoft YaHei,sans-serif">
+<rect x="24" y="32" width="280" height="656" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="328" y="32" width="600" height="656" fill="#161B22" stroke="#7DBBA4" stroke-width="1.5"/>
+<rect x="952" y="32" width="304" height="656" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="56" y="88" width="216" height="64" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="56" y="184" width="216" height="80" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="56" y="296" width="216" height="64" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="56" y="392" width="216" height="72" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="56" y="496" width="216" height="64" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="360" y="96" width="248" height="80" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+<rect x="360" y="224" width="248" height="80" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+<rect x="360" y="352" width="248" height="96" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+<rect x="640" y="96" width="256" height="112" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="640" y="336" width="256" height="128" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="360" y="544" width="248" height="88" fill="#0D1117" stroke="#7DBBA4" stroke-width="1.5"/>
+<rect x="640" y="528" width="256" height="112" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="984" y="96" width="240" height="96" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="984" y="224" width="240" height="64" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="984" y="352" width="240" height="96" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<rect x="984" y="544" width="240" height="88" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+<polyline points="160,152 160,184" fill="none" stroke="#8B949E" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<polyline points="160,264 160,296" fill="none" stroke="#8B949E" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<polyline points="160,360 160,392" fill="none" stroke="#8B949E" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<polyline points="160,464 160,496" fill="none" stroke="#8B949E" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<polyline points="272,528 352,528 352,264 360,264" fill="none" stroke="#8B949E" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<polyline points="272,224 320,224 320,192 624,192 624,176 640,176" fill="none" stroke="#8B949E" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<polyline points="272,120 360,120" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="272,328 336,328 336,160 360,160" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="272,248 336,248" fill="none" stroke="#8B949E" stroke-width="1.4"/>
+<polyline points="272,428 336,428 336,328" fill="none" stroke="#8B949E" stroke-width="1.4"/>
+<polyline points="484,176 484,224" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="484,304 484,352" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="484,448 484,544" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="608,136 640,136" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="768,208 768,336" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="608,384 640,384" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="640,448 608,448" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="640,584 608,584" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="984,588 896,588" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="1104,192 1104,224" fill="none" stroke="#8B949E" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<polyline points="560,544 560,504 940,504" fill="none" stroke="#8B949E" stroke-width="1.4"/>
+<polyline points="940,144 940,588" fill="none" stroke="#8B949E" stroke-width="1.4"/>
+<polyline points="940,144 984,144" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="940,400 984,400" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="940,588 984,588" fill="none" stroke="#8B949E" stroke-width="1.4" marker-end="url(#arrow)"/>
+<polyline points="56,600 100,600" fill="none" stroke="#8B949E" stroke-width="1.4" stroke-dasharray="5 4"/>
+<polyline points="56,632 100,632" fill="none" stroke="#8B949E" stroke-width="1.4"/>
+<text x="44" y="60" font-size="15" fill="#8B949E" font-weight="600" text-anchor="start">宿主与脚本</text>
+<text x="348" y="60" font-size="15" fill="#7DBBA4" font-weight="600" text-anchor="start">Compositor</text>
+<text x="972" y="60" font-size="15" fill="#8B949E" font-weight="600" text-anchor="start">帧捕获与宿主输出</text>
+<text x="164.0" y="116.5" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">宿主输入与游戏资源</text>
+<text x="164.0" y="135.5" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">Raw input / PackManager</text>
+<text x="164.0" y="220.5" font-size="14" fill="#F0F6FC" font-weight="600" text-anchor="middle">LuaEngine::RunEnterFrame</text>
+<text x="164.0" y="239.5" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">UpdateVideos / UpdateEmotes</text>
+<text x="164.0" y="324.5" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">ASB / queued tags</text>
+<text x="164.0" y="343.5" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">ExecuteLine / DispatchTag</text>
+<text x="164.0" y="424.5" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">Compositor::Update</text>
+<text x="164.0" y="443.5" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">更新 Layer / transition clock</text>
+<text x="164.0" y="524.5" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">重绘门控</text>
+<text x="164.0" y="543.5" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">revision / pending animation</text>
+<text x="484.0" y="132.5" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">Layer table</text>
+<text x="484.0" y="151.5" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">texture / glyphs / mesh / effect</text>
+<text x="484.0" y="260.5" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">Compositor::Draw</text>
+<text x="484.0" y="279.5" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">bind Scene FBO / BuildDrawList</text>
+<text x="484.0" y="388.0" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">draw_range</text>
+<text x="484.0" y="407.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">EffectiveTransform / leaf pass</text>
+<text x="484.0" y="424.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">effect-group recursion</text>
+<text x="768.0" y="131.5" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">Stage Mask pass</text>
+<text x="768.0" y="150.5" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">RunEnterFrame 阶段预生成</text>
+<text x="768.0" y="167.5" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">ordinary parts → stage alpha</text>
+<text x="768.0" y="184.5" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">SetLayerStageMask</text>
+<text x="768.0" y="371.0" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">LayerShaders</text>
+<text x="768.0" y="390.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">Begin: parent → capture / back</text>
+<text x="768.0" y="407.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">group → raw; raw → fore</text>
+<text x="768.0" y="424.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">End: effect / coverage → parent</text>
+<text x="768.0" y="441.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">parent = Scene FBO / outer raw</text>
+<text x="484.0" y="584.5" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">Scene FBO</text>
+<text x="484.0" y="603.5" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">scene_tex / retained stage</text>
+<text x="768.0" y="572.0" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">DrawTransitionOverlay</text>
+<text x="768.0" y="591.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">last_frame_tex_ + rule</text>
+<text x="768.0" y="608.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">旧帧叠加到新 Scene FBO</text>
+<text x="1104.0" y="132.0" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">原 GL Target</text>
+<text x="1104.0" y="151.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">restore FBO / viewport</text>
+<text x="1104.0" y="168.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">scene_tex fullscreen</text>
+<text x="1104.0" y="252.5" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">宿主 Present</text>
+<text x="1104.0" y="271.5" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">Renderer::Present / flushBuffer</text>
+<text x="1104.0" y="388.0" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">SnapshotImage</text>
+<text x="1104.0" y="407.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">glReadPixels → RGBA</text>
+<text x="1104.0" y="424.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">EncodePng 由调用方执行</text>
+<text x="1104.0" y="576.0" font-size="16" fill="#F0F6FC" font-weight="600" text-anchor="middle">last_frame_tex_</text>
+<text x="1104.0" y="595.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">CaptureFrame</text>
+<text x="1104.0" y="612.0" font-size="11" fill="#8B949E" font-weight="400" text-anchor="middle">glCopyTexImage2D</text>
+<text x="112" y="605" font-size="12" fill="#8B949E" font-weight="400" text-anchor="start">控制流</text>
+<text x="112" y="637" font-size="12" fill="#8B949E" font-weight="400" text-anchor="start">纹理 / FBO 数据</text>
+<text x="928" y="494" font-size="11" fill="#8B949E" font-weight="400" text-anchor="end">scene_tex</text>
+</g></svg>
