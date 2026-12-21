@@ -1,0 +1,122 @@
+set(KRKRSDL_ENVIRON_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cpp/environ)
+
+# 1.命令行
+set(KRKRSDL_ENVIRON_CONSOLE_SRC
+    ${KRKRSDL_ENVIRON_PATH}/console/console_entry.cpp
+    )
+
+# 2.全量
+if(OHOS)
+    set(KRKRSDL_ENVIRON_SRC
+        ${KRKRSDL_ENVIRON_PATH}/Platform.cpp
+        ${KRKRSDL_ENVIRON_PATH}/ohos/ohos_core.cpp
+        ${KRKRSDL_ENVIRON_PATH}/ohos/ohos_dialog.cpp
+        ${KRKRSDL_ENVIRON_PATH}/ohos/ohos_utils.cpp
+        ${KRKRSDL_ENVIRON_PATH}/ohos/ohos_entry.cpp
+        )
+else()
+    set(KRKRSDL_ENVIRON_SRC
+        ${KRKRSDL_ENVIRON_PATH}/Platform.cpp
+        ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_dialog.cpp
+        ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_utils.cpp
+        ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_app.cpp
+        ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_entry.cpp
+        )
+endif()
+
+if(ANDROID)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/android/android_core.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/unix/unix_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/unix/unix_sysinfo.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_thread.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_audio.cpp)
+elseif(LINUX)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/linux/linux_core.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/unix/unix_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/unix/unix_sysinfo.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_input.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_thread.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_audio.cpp)
+elseif(NINTENDO_SWITCH)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/switch/switch_core.cpp)
+    if(NINTENDO_SWITCH2)
+        # portlibs/switch2 的 ffmpeg 端口缺少 ff_getnameinfo 定义（见文件内说明），
+        # 只在 Switch 2 目标上补这一层，Switch 1 完全不参与编译。
+        list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/switch/switch2_compat.c)
+    endif()
+    if(USE_RENDER_VK)
+        # Switch 上绕开 SDL，直接对默认 NWindow 建 VK_NN_vi_surface
+        list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/switch/switch_vulkan.cpp)
+    endif()
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/switch_launcher.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/switch_config.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/unix/unix_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_input.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_thread.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_audio.cpp)
+elseif(EMSCRIPTEN)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/wasm/wasm_core.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/wasm/wasm_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/unix/unix_thread.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/wasm/wasm_audio_al.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_input.cpp)
+elseif(WINDOWS)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/windows/windows_core.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_input.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_thread.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_audio.cpp)
+elseif(OHOS)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/ohos/ohos_core.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/unix/unix_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/unix/unix_sysinfo.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/ohos/ohos_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/ohos/ohos_input.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/ohos/ohos_thread.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/ohos/ohos_audio.cpp)
+elseif(MACOS)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/apple/apple_core.mm)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/macos/macos_core.mm)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/apple/apple_video.mm)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/unix/unix_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_input.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_thread.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_audio.cpp)
+elseif(IOS)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/apple/apple_core.mm)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/iOS/ios_core.mm)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/apple/apple_video.mm)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/unix/unix_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_file.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_input.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_thread.cpp)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_audio.cpp)
+else()
+    message(FATAL_ERROR "unsupported: ${CMAKE_SYSTEM_NAME}")
+endif()
+
+if(NOT OHOS AND ENABLE_AUTOTEST)
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_autotest.cpp)
+endif()
+
+if(NOT USE_FFMPEG)
+    if(ANDROID)
+        list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/android/android_video.cpp)
+    elseif(EMSCRIPTEN)
+        list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/wasm/wasm_video.cpp)
+    elseif(WINDOWS)
+        list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/windows/windows_video.cpp)
+    elseif(OHOS)
+        # OHOS uses FFmpeg for video; stubs already in ohos_core.cpp
+    elseif(IOS)
+        # iOS 当前提供空视频后端，调用方会回退到 NullLayerPlayer / NullOverlayPlayer。
+    elseif(MACOS OR NINTENDO_SWITCH)
+        # 提供空视频后端
+    else()
+        message(FATAL_ERROR "unsupported: ${CMAKE_SYSTEM_NAME}")
+    endif()
+endif()
