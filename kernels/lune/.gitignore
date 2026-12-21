@@ -1,0 +1,20 @@
+# Game data and unpacked assets (do not redistribute)
+*.pac
+*.exe
+*.zip
+srp_unpacked/
+erufu_unpacked/
+ref_lutris/
+
+# Build artifacts
+sdl3/lune
+sdl3/lune-debug
+*.o
+
+# Python
+__pycache__/
+*.pyc
+
+# Local playthrough keepsakes / test saves
+saves/
+test_jv/
