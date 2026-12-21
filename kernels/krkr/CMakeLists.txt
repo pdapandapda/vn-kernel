@@ -81,7 +81,10 @@ elseif(CMAKE_TOOLCHAIN_FILE MATCHES "Switch2?\\.cmake")
     # libounce）与 portlibs（switch vs switch2 叠加 switch）。
     set(NINTENDO_SWITCH ON)
 else()
-    set(CMAKE_TOOLCHAIN_FILE $ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake)
+    # 合并仓库适配：未设置 VCPKG_ROOT 时直接使用系统依赖，不强制 vcpkg 工具链
+    if(DEFINED ENV{VCPKG_ROOT} AND NOT "$ENV{VCPKG_ROOT}" STREQUAL "")
+        set(CMAKE_TOOLCHAIN_FILE $ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake)
+    endif()
 endif()
 
 # 离屏自动化测试宿主（AutoTest / -offscreen / -silent / -frames / -dump / -at_harness）
@@ -92,6 +95,8 @@ option(ENABLE_AUTOTEST "Build the offscreen AutoTest host (tests/autotest.md)" O
 option(USE_FFMPEG "Use FFmpeg for video/audio decoding" ON)
 # 图形后端编译选项
 option(USE_RENDER_GL "OpenGL 3.3+/OpenGLES 3.0+ backend" ON)
+# 合并仓库：动态库模式（供统一前端 vnrun 通过 dlopen 调用）
+option(BUILD_SHARED_KERNEL "Build as shared library kernel (libkrkr_kernel.so)" OFF)
 option(USE_RENDER_VK "Vulkan backend" OFF)
 # ASan 构建（clang/llvm-mingw 自带运行时）
 option(TJS2_ASAN "Build with AddressSanitizer" OFF)

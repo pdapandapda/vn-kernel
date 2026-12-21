@@ -53,6 +53,12 @@ class ResourceManager {
 public:
     bool init(const std::string &gameDir);
 
+    // Register a directory whose files override archive members (lowercase
+    // path / basename match, e.g. <gameDir>/patch/LegacyGame.lua or
+    // <dataDir>/patch/00_SCN002A.ws2).  Directories added later take
+    // precedence.  Recursively scans subdirectories; missing dirs are ignored.
+    void addPatchDir(const std::string &dir);
+
     // Find member and return pointer/size inside the mapped archive.
     bool locate(const std::string &name, ResKind kind,
                 const ArcArchive *&arcOut, const ArcEntry *&entOut) const;
@@ -73,6 +79,19 @@ public:
     // All member names of an archive (lowercase), empty when the archive is missing.
     std::vector<std::string> listMembers(const std::string &arcBaseLower) const;
 
+    // Optional per-patch character substitution map loaded from
+    // <patch>/charsub.txt: two UTF-8 lines holding equal-length strings
+    // (source characters / target characters, 1:1 per codepoint).  Chinese
+    // patches for CP932 engines encode simplified characters as rare kanji
+    // and normally remap them at draw time; this reproduces that mapping.
+    bool hasCharSub() const { return !charSub_.empty(); }
+    std::string applyCharSub(const std::string &utf8) const;
+
+    // Optional NameTable.txt (UTF-16LE "source\ttarget" lines) loaded from a
+    // patch dir.  Replaces script display-name tokens such as %LFMakise with
+    // their localized form.
+    std::string applyNameTable(const std::string &utf8) const;
+
     const std::string &gameDir() const { return gameDir_; }
     const std::vector<std::string> &archiveNames() const { return archiveNames_; }
 
@@ -82,6 +101,13 @@ private:
     std::vector<std::string> archiveNames_;               // lowercase base names in load order
     std::unordered_map<std::string, const ArcArchive *> byName_;
 
+    // patch overlay: normalized member name -> full path on disk
+    std::unordered_map<std::string, std::string> patchFiles_;
+    std::vector<std::string> patchDirs_;
+    std::unordered_map<uint32_t, uint32_t> charSub_;
+    std::vector<std::pair<std::string, std::string>> nameTable_; // sorted longest key first
+
     const ArcArchive *archive(const std::string &baseLower) const;
     void buildOrder(const std::string &lname, ResKind kind, std::vector<const ArcArchive *> &out) const;
+    bool readPatchFile(const std::string &name, std::vector<uint8_t> &out) const;
 };

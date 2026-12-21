@@ -46,6 +46,12 @@ static void StopPresentThread();
 #include "glad/glad_egl.h"
 #endif
 #include "backend/GLRenderBackend.h"
+#else
+// 合并仓库：关闭 OpenGL 后端（仅 Vulkan/软件）时，FPS 覆盖层仍引用 GL 1.1 状态函数，
+// 这里补系统 GL 头（Linux 链接 -lGL），避免 glad 依赖。
+#if !defined(_KRKRSDL3_SWITCH) && !defined(_KRKRSDL3_EMSCRIPTEN) && (defined(_KRKRSDL3_LINUX) || defined(_KRKRSDL3_WINDOWS) || defined(_KRKRSDL3_MACOS))
+#include <GL/gl.h>
+#endif
 #endif
 #ifdef _KRKRSDL3_USE_VULKAN
 #ifndef _KRKRSDL3_SWITCH
@@ -460,9 +466,9 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         InitSwitchFileLog();
 #endif
 
-    krkrsdl3::TVPAutoTestSetup();
-    if (krkrsdl3::TVPAutoTestSilent())
-        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+    /* 合并仓库修复：TVPAutoTestSetup() 需要读取 TVPParseArguments 才填充的命令行选项
+       （-offscreen/-silent/-frames/-dump），上游在解析前调用会让这些开关全部失效。
+       改为在 TVPParseArguments 之后调用（见下方）。 */
 
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
@@ -603,6 +609,11 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         SDL_Log("[CRASH] TVPParseArguments unknown exception!");
         return SDL_APP_FAILURE;
     }
+
+    /* 合并仓库修复：命令行选项解析完成后再初始化 AutoTest 宿主 */
+    krkrsdl3::TVPAutoTestSetup();
+    if (krkrsdl3::TVPAutoTestSilent())
+        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
 
 #if defined(_KRKRSDL3_SWITCH)
     // Vulkan 专用图层必须在 SDL 建窗口（进而加载 EGL、占用默认 NWindow）

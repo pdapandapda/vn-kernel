@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include <SDL.h>
+#include "sdlcompat.h"
 
 class ResourceManager;
 struct LuaUIImpl;
@@ -57,6 +57,11 @@ public:
     bool init(ResourceManager &res, const std::string &gameDir, const std::string &dataDir,
               SDL_Renderer *ren, const Callbacks &cb);
     void shutdown();
+    // Render scale of the frame target relative to the logical canvas (e.g.
+    // 1.5 when a 1280x720 game is shown in a 1920x1080 window).  Text
+    // textures are rasterised at px * scale so glyphs stay crisp.
+    void setRenderScale(float scale);
+    void setEngineVersion(double v);
 
     void update(double dt);
     void render();
@@ -81,6 +86,10 @@ public:
     // Script-provided save comment (LegacyGame__lua_SetSaveComment).
     std::string saveComment() const;
     void clearSaveComment();
+    // Install no-op stubs for native message-window hooks missing from a
+    // script suite (currently g_MenuMsgWin:InitGesture); call after
+    // initSystemScreen() has created the message-window object.
+    void installMenuCompat();
     bool callVoid(const char *name);
     bool callMenuWindowMethod(const char *method);
     bool callInt(const char *name, int a);
@@ -161,6 +170,7 @@ public:
     // Drop open config/confirm menus in the script state (used when the game
     // returns to the title screen while a modal menu is still open).
     void dropModalMenus();
+    void clearPaused();
 
     // True while any script layer set exists (title / gallery / menus ...).
     bool hasLayers() const;

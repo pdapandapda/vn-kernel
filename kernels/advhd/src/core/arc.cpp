@@ -1,5 +1,10 @@
 #include "arc.h"
 #include "util.h"
+#include "ws2.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <limits.h>
 
 #include <cstring>
 #include <dirent.h>
@@ -129,6 +134,199 @@ bool ResourceManager::init(const std::string &gameDir)
         return false;
     }
     logf("arc", "loaded %zu archives from %s", archives_.size(), gameDir_.c_str());
+    // Optional loose-file overlay next to the game: every file under
+    // <gameDir>/patch/ overrides the archive member with the same name.
+    addPatchDir(gameDir_ + "/patch");
+    return true;
+}
+
+static bool patchDirExists(const std::string &dir)
+{
+    struct stat st;
+    return stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static void scanPatchDir(const std::string &root, const std::string &rel,
+                         std::vector<std::pair<std::string, std::string>> &files, int depth)
+{
+    if (depth > 8) return;
+    std::string dir = rel.empty() ? root : root + "/" + rel;
+    DIR *d = opendir(dir.c_str());
+    if (!d) return;
+    std::vector<std::string> names;
+    while (struct dirent *de = readdir(d)) {
+        std::string n = de->d_name;
+        if (n == "." || n == "..") continue;
+        names.push_back(n);
+    }
+    closedir(d);
+    std::sort(names.begin(), names.end());
+    for (auto &n : names) {
+        std::string childRel = rel.empty() ? n : rel + "/" + n;
+        std::string full = dir + "/" + n;
+        struct stat st;
+        if (stat(full.c_str(), &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) scanPatchDir(root, childRel, files, depth + 1);
+        else if (S_ISREG(st.st_mode)) files.push_back({childRel, full});
+    }
+}
+
+void ResourceManager::addPatchDir(const std::string &dir)
+{
+    if (dir.empty() || !patchDirExists(dir)) return;
+    char resolved[PATH_MAX];
+    std::string canon = realpath(dir.c_str(), resolved) ? std::string(resolved) : dir;
+    while (canon.size() > 1 && canon.back() == '/') canon.pop_back();
+    if (std::find(patchDirs_.begin(), patchDirs_.end(), canon) != patchDirs_.end()) return;
+    patchDirs_.push_back(canon);
+
+    std::vector<std::pair<std::string, std::string>> files;
+    scanPatchDir(canon, std::string(), files, 0);
+    size_t added = 0;
+    for (auto &f : files) {
+        // Normalize backslashes and lowercase, like archive member names.
+        std::string rel = f.first;
+        for (auto &c : rel) { if (c == '\\') c = '/'; c = (char)tolower((unsigned char)c); }
+        while (!rel.empty() && rel[0] == '/') rel.erase(rel.begin());
+        patchFiles_[rel] = f.second;
+        size_t slash = rel.find_last_of('/');
+        std::string base = slash == std::string::npos ? rel : rel.substr(slash + 1);
+        if (!base.empty()) patchFiles_[base] = f.second; // allow flat names / nested folders
+        ++added;
+    }
+    logf("arc", "patch dir %s: %zu files%s", canon.c_str(), added,
+         patchDirs_.size() > 1 ? " (highest priority)" : "");
+
+    // Optional character substitution map shipped with the patch.
+    std::vector<uint8_t> raw;
+    if (readPatchFile("charsub.txt", raw) && !raw.empty()) {
+        std::string txt((const char *)raw.data(), raw.size());
+        std::vector<std::string> lines;
+        size_t pos = 0;
+        while (pos <= txt.size()) {
+            size_t nl = txt.find('\n', pos);
+            std::string line = txt.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (!line.empty() && line[0] != '#') lines.push_back(line);
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
+        }
+        if (lines.size() >= 2) {
+            auto toCps = [](const std::string &u) {
+                std::vector<uint32_t> v;
+                for (size_t i = 0; i < u.size();) v.push_back(nextUtf8(u, i));
+                return v;
+            };
+            auto src = toCps(lines[0]), dst = toCps(lines[1]);
+            if (src.size() == dst.size()) {
+                size_t n = 0;
+                for (size_t i = 0; i < src.size(); ++i) {
+                    if (src[i] != dst[i]) { charSub_[src[i]] = dst[i]; ++n; }
+                }
+                logf("arc", "char substitution: %zu mappings from %s/charsub.txt", n, canon.c_str());
+            } else {
+                logf("arc", "charsub.txt in %s ignored: %zu source chars vs %zu target chars",
+                     canon.c_str(), src.size(), dst.size());
+            }
+        }
+    }
+
+    // Optional NameTable.txt (localized display names).
+    std::vector<uint8_t> ntRaw;
+    if (readPatchFile("nametable.txt", ntRaw) && !ntRaw.empty()) {
+        std::string txt;
+        size_t zeros = 0;
+        for (uint8_t b : ntRaw) if (b == 0) ++zeros;
+        if (zeros * 4 >= ntRaw.size()) txt = utf16leToUtf8(ntRaw.data(), ntRaw.size());
+        else txt.assign((const char *)ntRaw.data(), ntRaw.size());
+        if (txt.size() >= 3 && (uint8_t)txt[0] == 0xEF && (uint8_t)txt[1] == 0xBB && (uint8_t)txt[2] == 0xBF)
+            txt.erase(0, 3);
+        std::vector<std::pair<std::string, std::string>> entries;
+        size_t pos = 0;
+        while (pos <= txt.size()) {
+            size_t nl = txt.find('\n', pos);
+            std::string line = txt.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (!line.empty() && line[0] != '#') {
+                size_t tab = line.find('\t');
+                if (tab != std::string::npos) {
+                    auto trim = [](std::string x) {
+                        size_t a = 0, b = x.size();
+                        while (a < b && (x[a] == ' ' || x[a] == '\t')) ++a;
+                        while (b > a && (x[b - 1] == ' ' || x[b - 1] == '\t')) --b;
+                        return x.substr(a, b - a);
+                    };
+                    std::string lhs = trim(line.substr(0, tab)), rhs = trim(line.substr(tab + 1));
+                    if (!lhs.empty() && !rhs.empty()) entries.push_back({lhs, rhs});
+                }
+            }
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
+        }
+        std::sort(entries.begin(), entries.end(),
+                  [](const auto &a, const auto &b) { return a.first.size() > b.first.size(); });
+        if (!entries.empty()) {
+            nameTable_ = std::move(entries);
+            logf("arc", "name table: %zu entries from %s/NameTable.txt", nameTable_.size(), canon.c_str());
+        }
+    }
+}
+
+std::string ResourceManager::applyNameTable(const std::string &utf8) const
+{
+    if (nameTable_.empty() || utf8.empty()) return utf8;
+    std::string out = utf8;
+    for (auto &kv : nameTable_) {
+        if (kv.first.empty()) continue;
+        size_t pos = 0;
+        while ((pos = out.find(kv.first, pos)) != std::string::npos) {
+            out.replace(pos, kv.first.size(), kv.second);
+            pos += kv.second.size();
+        }
+    }
+    return out;
+}
+
+std::string ResourceManager::applyCharSub(const std::string &utf8) const
+{
+    if (charSub_.empty() || utf8.empty()) return utf8;
+    std::string out;
+    out.reserve(utf8.size());
+    for (size_t i = 0; i < utf8.size();) {
+        size_t start = i;
+        uint32_t cp = nextUtf8(utf8, i);
+        auto it = charSub_.find(cp);
+        if (it != charSub_.end()) appendUtf8(out, it->second);
+        else out.append(utf8, start, i - start);
+    }
+    return out;
+}
+
+bool ResourceManager::readPatchFile(const std::string &name, std::vector<uint8_t> &out) const
+{
+    if (patchFiles_.empty() || name.empty()) return false;
+    std::string key = name;
+    for (auto &c : key) { if (c == '\\') c = '/'; c = (char)tolower((unsigned char)c); }
+    while (!key.empty() && key[0] == '/') key.erase(key.begin());
+    auto it = patchFiles_.find(key);
+    if (it == patchFiles_.end()) {
+        size_t slash = key.find_last_of('/');
+        if (slash != std::string::npos) {
+            it = patchFiles_.find(key.substr(slash + 1));
+            if (it == patchFiles_.end()) return false;
+        } else return false;
+    }
+    logf("arc", "patch: %s -> %s", key.c_str(), it->second.c_str());
+    FILE *f = fopen(it->second.c_str(), "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 0) { fclose(f); return false; }
+    out.resize((size_t)sz);
+    if (sz > 0 && fread(out.data(), 1, (size_t)sz, f) != (size_t)sz) out.clear();
+    fclose(f);
+    if (out.empty() && sz > 0) return false;
     return true;
 }
 
@@ -216,6 +414,9 @@ bool ResourceManager::locate(const std::string &name, ResKind kind,
 
 bool ResourceManager::read(const std::string &name, ResKind kind, std::vector<uint8_t> &out)
 {
+    // Patch overlay has highest priority (also for optional DLC overrides /
+    // plain Lua scripts dropped into the patch folder).
+    if (readPatchFile(name, out)) return true;
     const ArcArchive *a = nullptr;
     const ArcEntry *e = nullptr;
     if (locate(name, kind, a, e)) {
@@ -243,6 +444,7 @@ bool ResourceManager::read(const std::string &name, ResKind kind, std::vector<ui
 bool ResourceManager::readFromArchive(const std::string &arcName, const std::string &name, ResKind fallbackKind,
                                       std::vector<uint8_t> &out)
 {
+    if (readPatchFile(name, out)) return true;
     if (!arcName.empty() && !name.empty()) {
         std::string base = lowerAscii(arcName);
         size_t slash = base.find_last_of("\\/");
@@ -266,6 +468,32 @@ bool ResourceManager::readScript(const std::string &name, std::vector<uint8_t> &
     std::string n = name;
     if (!endsWithCI(n, ".ws2")) n += ".ws2";
     std::string lname = lowerAscii(n);
+    // Patch overlay: accept either the same ROR2-obfuscated form as archive
+    // members or an already de-obfuscated WS2 file.  Pick whichever decodes.
+    if (!patchFiles_.empty()) {
+        std::vector<uint8_t> raw;
+        if (readPatchFile(lname, raw) && !raw.empty()) {
+            auto valid = [](const std::vector<uint8_t> &b) -> bool {
+                if (b.empty()) return false;
+                Script sc;
+                std::string e;
+                return decodeWs2(b, sc, e, true) && e.empty();
+            };
+            if (valid(raw)) {
+                out = std::move(raw);
+            } else {
+                std::vector<uint8_t> un = raw;
+                for (auto &b : un) b = (uint8_t)((b >> 2) | (b << 6));
+                if (valid(un)) out = std::move(un);
+                else {
+                    logf("arc", "patch script %s failed to decode (tried raw and ROR2)", lname.c_str());
+                    out = std::move(un);
+                }
+            }
+            if (sourceArc) *sourceArc = "patch";
+            return true;
+        }
+    }
     const ArcArchive *a = nullptr;
     const ArcEntry *e = nullptr;
     if (!locate(lname, ResKind::Script, a, e)) return false;
@@ -279,6 +507,12 @@ bool ResourceManager::readScript(const std::string &name, std::vector<uint8_t> &
 
 bool ResourceManager::exists(const std::string &name, ResKind kind) const
 {
+    if (!patchFiles_.empty()) {
+        std::string key = lowerAscii(name);
+        if (patchFiles_.find(key) != patchFiles_.end()) return true;
+        size_t slash = key.find_last_of('/');
+        if (slash != std::string::npos && patchFiles_.find(key.substr(slash + 1)) != patchFiles_.end()) return true;
+    }
     const ArcArchive *a = nullptr;
     const ArcEntry *e = nullptr;
     return locate(name, kind, a, e);
