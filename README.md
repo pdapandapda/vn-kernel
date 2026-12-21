@@ -18,9 +18,42 @@ kernels/lune/             lune-emu 源码 + sdl3/kernel_entry.c（动态库入�
 kernels/advhd/            advhd-emu 源码 + src/kernel_entry.cpp（动态库入口）
 kernels/krkr/             krkrsdl3 构建工程与 cpp/ 内核源码 + cpp/kernel/krkr_kernel_entry.cpp
 scripts/build_krkr.sh     krkr 内核的 Linux 构建脚本（系统依赖适配）
+scripts/sync_upstream.sh  从 GitHub 拉取三个仓库的上游更新（git subtree pull）
 build/bin/vnrun           构建产物：统一前端（旁边带 Res/ 资源目录）
 build/lib/lib*_kernel.so  构建产物：三个内核动态库
 ```
+
+## 上游 GitHub 联动（git subtree）
+
+本仓库不是三份源码快照，而是通过 **git subtree** 直接链接三个 GitHub 仓库（共四个远端分支）：
+
+| remote | GitHub 仓库 | 分支 | 本仓库路径 | 内容 |
+| --- | --- | --- | --- | --- |
+| `lune` | `pdapandapda/lune-emu` | `main` | `kernels/lune` | RUNE（lune-emu） |
+| `advhd` | `pdapandapda/advhd-emu` | `main` | `kernels/advhd` | AdvHD（advhd-emu） |
+| `krkr` | `pdapandapda/krkrsdl3_build_nx` | `main` | `kernels/krkr` | KiriKiri 构建工程与资源 |
+| `krkr-src` | `pdapandapda/krkrsdl3` | `nx-vulkan` | `kernels/krkr/cpp` | KiriKiri 内核源码 |
+
+- 上游历史完整保留在提交图里（每个子树各有一次 `git subtree add` 合并提交），本仓库在内核目录里的适配
+  （`kernel_entry.*`、CMake/Makefile 改动、`cmake/compat`、`third_party/plutovg` 等）作为后续普通提交叠在上游之上。
+- `krkrsdl3_build_nx` 原始的 `cpp` 子模块指向已不可访问的 `krkrsdl3/krkrsdl3`，这里改为把
+  `pdapandapda/krkrsdl3` 的 `nx-vulkan` 分支作为 `kernels/krkr/cpp` 子树直接纳入同一个仓库，并删除了
+  `kernels/krkr/.gitmodules`。
+- `advhd` 说明：GitHub 上的 `advhd-emu` `main` 停在 `fd295a1`，本地 `advhd-emu` 仓库还有 14 个未推送提交
+  （SDL3 迁移、patch 覆盖、存档/字号修复等）；本仓库 `kernels/advhd` 已叠加这 14 个提交的内容与
+  `kernel_entry.cpp`。如需让上游也同步，请在原 `advhd-emu` 仓库执行 `git push origin main`。
+- 拉取上游更新：
+
+  ```bash
+  make sync-upstream                 # 依次拉取全部四个通道（等价于 scripts/sync_upstream.sh）
+  scripts/sync_upstream.sh lune      # 只同步指定通道: lune | advhd | krkr | krkr-src
+  git remote -v                      # 查看已接上的三个 GitHub 仓库
+  # 单通道等价命令示例:
+  git subtree pull --prefix=kernels/lune lune main -m "Sync upstream lune-emu main"
+  ```
+
+  有冲突时按普通 git merge 解决（`git add` 后 `git commit`）。当前四个子树均与 GitHub 当日最新提交一致
+  （lune `9cd963a`、advhd `fd295a1` + 本地 14 提交、krkr `c10313f`、krkr-src `fb55bdf`）。
 
 ## 架构
 
@@ -78,6 +111,7 @@ make frontend   # 只编 build/bin/vnrun（并部署 build/bin/Res）
 make lune       # build/lib/liblune_kernel.so
 make advhd      # build/lib/libadvhd_kernel.so
 make krkr       # build/lib/libkrkr_kernel.so（首次约 3~5 分钟，之后增量）
+make sync-upstream           # 从 GitHub 拉取三个仓库的上游更新（git subtree pull）
 sudo make install            # 装到 /usr/local/bin/vnrun + /usr/local/bin/Res + /usr/local/lib/vn-kernel/
 ```
 

@@ -18,7 +18,7 @@ VN_LIBDIR ?= $(PREFIX)/lib/vn-kernel
 
 KRKR_DIR   := $(ROOT)/kernels/krkr
 
-.PHONY: all kernels frontend lune advhd krkr clean install uninstall
+.PHONY: all kernels frontend lune advhd krkr clean install uninstall sync-upstream
 
 all: frontend kernels
 
@@ -58,6 +58,10 @@ $(LIBDIR)/libkrkr_kernel.so: $(ROOT)/scripts/build_krkr.sh $(ROOT)/include/vn_ke
 
 $(BINDIR) $(LIBDIR):
 	mkdir -p $@
+
+# ---------------- 上游同步（git subtree → GitHub 三个仓库/四个分支） ----------------
+sync-upstream:
+	bash $(ROOT)/scripts/sync_upstream.sh $(CHANNELS)
 
 # ---------------- install / clean ----------------
 install: all
