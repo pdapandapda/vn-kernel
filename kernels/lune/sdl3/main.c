@@ -90,7 +90,7 @@ static SDL_Texture *g_frame_tex;   /* 1280x720 offscreen frame (enables captures
 #define LTRANS_STEP_MS 100
 #define LTRANS_TILE_MS 1000
 #define LTRANS_TOTAL_MS (((LTRANS_COLS - 1) + (LTRANS_ROWS - 1)) * LTRANS_STEP_MS + LTRANS_TILE_MS)
-static SDL_Surface *g_old_snap;      /* clean gameplay frame captured before load UI */
+static SDL_Texture *g_old_snap;      /* clean gameplay frame captured before load UI (GPU target) */
 static int g_want_old_snap;          /* capture on next render before modal UI */
 static int g_old_snap_fresh;
 static int g_load_trans_active;
@@ -98,13 +98,130 @@ static Uint64 g_load_trans_t0;
 static SDL_Texture *g_load_trans_old;   /* pre-load screenshot */
 static SDL_Texture *g_load_trans_comp;  /* composite target during transition */
 
-static SDL_Surface *capture_frame_surface_now(void) {
+/* Renderer state save/restore around offscreen GPU snapshots: snapshots must
+   not disturb the logical scale/viewport/clip/target of the active frame. */
+typedef struct {
+    SDL_Texture *target;
+    float sx, sy;
+    SDL_Rect vp;
+    SDL_Rect clip;
+    int clip_en;
+    Uint8 dr, dg, db, da;
+} GpuRenderState;
+
+static void gpu_state_save(GpuRenderState *st) {
+    st->target = SDL_GetRenderTarget(g_ren);
+    st->sx = st->sy = 1.0f;
+    SDL_GetRenderScale(g_ren, &st->sx, &st->sy);
+    SDL_zero(st->vp);
+    SDL_GetRenderViewport(g_ren, &st->vp);
+    st->clip_en = SDL_RenderClipEnabled(g_ren);
+    SDL_zero(st->clip);
+    if (st->clip_en) SDL_GetRenderClipRect(g_ren, &st->clip);
+    st->dr = st->dg = 0; st->db = 0; st->da = 255;
+    SDL_GetRenderDrawColor(g_ren, &st->dr, &st->dg, &st->db, &st->da);
+}
+
+static void gpu_state_restore(const GpuRenderState *st) {
+    SDL_SetRenderTarget(g_ren, st->target);
+    SDL_SetRenderScale(g_ren, st->sx, st->sy);
+    if (st->vp.w > 0 && st->vp.h > 0) SDL_SetRenderViewport(g_ren, &st->vp);
+    else SDL_SetRenderViewport(g_ren, NULL);
+    SDL_SetRenderClipRect(g_ren, st->clip_en ? &st->clip : NULL);
+    SDL_SetRenderDrawColor(g_ren, st->dr, st->dg, st->db, st->da);
+}
+
+/* GPU-only copy: src texture -> dst render-target texture (scaled to dst).
+   src's blend mode is temporarily forced to NONE so pixel content (including
+   alpha) is copied 1:1; renderer state is restored afterwards. */
+static int gpu_copy_to_target(SDL_Texture *src, SDL_Texture *dst,
+                              const SDL_Rect *srcRect, const SDL_Rect *dstRect,
+                              int clear_opaque) {
+    if (!g_ren || !src || !dst) return 0;
+    GpuRenderState st;
+    gpu_state_save(&st);
+    SDL_BlendMode srcBlend = SDL_BLENDMODE_NONE;
+    SDL_GetTextureBlendMode(src, &srcBlend);
+    SDL_ScaleMode srcScale = SDL_SCALEMODE_LINEAR;
+    SDL_GetTextureScaleMode(src, &srcScale);
+    if (!SDL_SetRenderTarget(g_ren, dst)) {
+        gpu_state_restore(&st);
+        return 0;
+    }
+    SDL_SetRenderScale(g_ren, 1.0f, 1.0f);
+    SDL_SetRenderViewport(g_ren, NULL);
+    SDL_SetRenderClipRect(g_ren, NULL);
+    if (clear_opaque) {
+        SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
+        SDL_RenderClear(g_ren);
+    }
+    SDL_SetTextureBlendMode(src, SDL_BLENDMODE_NONE);
+    SDL_SetTextureScaleMode(src, SDL_SCALEMODE_LINEAR);
+    float dw = 0.0f, dh = 0.0f;
+    SDL_GetTextureSize(dst, &dw, &dh);
+    SDL_FRect fdst = { 0.0f, 0.0f, dw, dh };
+    if (dstRect) {
+        fdst.x = (float)dstRect->x; fdst.y = (float)dstRect->y;
+        fdst.w = (float)dstRect->w; fdst.h = (float)dstRect->h;
+    }
+    SDL_FRect fsrc = { 0, 0, 0, 0 };
+    const SDL_FRect *psrc = NULL;
+    if (srcRect) {
+        fsrc.x = (float)srcRect->x; fsrc.y = (float)srcRect->y;
+        fsrc.w = (float)srcRect->w; fsrc.h = (float)srcRect->h;
+        psrc = &fsrc;
+    }
+    SDL_RenderTexture(g_ren, src, psrc, &fdst);
+    SDL_SetTextureScaleMode(src, srcScale);
+    SDL_SetTextureBlendMode(src, srcBlend);
+    gpu_state_restore(&st);
+    return 1;
+}
+
+/* GPU snapshot of the current offscreen frame into a fresh target texture. */
+static SDL_Texture *capture_frame_texture_now(void) {
     if (!g_frame_tex || !g_ren) return NULL;
-    SDL_Texture *prev = SDL_GetRenderTarget(g_ren);
-    if (!SDL_SetRenderTarget(g_ren, g_frame_tex)) return NULL;
+    float fw = 0.0f, fh = 0.0f;
+    SDL_GetTextureSize(g_frame_tex, &fw, &fh);
+    int w = (int)fw, h = (int)fh;
+    if (w <= 0 || h <= 0) return NULL;
+    SDL_Texture *snap = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888,
+                                          SDL_TEXTUREACCESS_TARGET, w, h);
+    if (!snap) return NULL;
+    SDL_SetTextureBlendMode(snap, SDL_BLENDMODE_NONE);
+    if (!gpu_copy_to_target(g_frame_tex, snap, NULL, NULL, 1)) {
+        SDL_DestroyTexture(snap);
+        return NULL;
+    }
+    return snap;
+}
+
+/* Read back a render-target texture (small snapshot tiles only; file export). */
+static SDL_Surface *read_texture_surface(SDL_Texture *tex) {
+    if (!g_ren || !tex) return NULL;
+    GpuRenderState st;
+    gpu_state_save(&st);
+    if (!SDL_SetRenderTarget(g_ren, tex)) {
+        gpu_state_restore(&st);
+        return NULL;
+    }
+    SDL_SetRenderScale(g_ren, 1.0f, 1.0f);
+    SDL_SetRenderViewport(g_ren, NULL);
+    SDL_SetRenderClipRect(g_ren, NULL);
     SDL_Surface *ss = SDL_RenderReadPixels(g_ren, NULL);
-    SDL_SetRenderTarget(g_ren, prev);
+    gpu_state_restore(&st);
     return ss;
+}
+
+static void save_thumb_dims(int *tw, int *th) {
+    int w = 128, h = 72;
+    const char *sz = cfg_get("SAVE", "SAVE_THUM_SIZE");
+    if (!sz) sz = cfg_get("LOAD", "SAVE_THUM_SIZE");
+    if (sz) {
+        int a = 0, b = 0;
+        if (sscanf(sz, "%d,%d", &a, &b) == 2 && a > 0 && b > 0) { w = a; h = b; }
+    }
+    *tw = w; *th = h;
 }
 
 static int load_trans_wanted(void) {
@@ -115,12 +232,11 @@ static int load_trans_wanted(void) {
     return e && *e && strcmp(e, "0") != 0;
 }
 
-static void load_transition_begin(SDL_Surface *surf) {
-    if (!surf) return;
-    if (!load_trans_wanted()) { SDL_DestroySurface(surf); return; }
+static void load_transition_begin(SDL_Texture *snap) {
+    if (!snap) return;
+    if (!load_trans_wanted()) { SDL_DestroyTexture(snap); return; }
     if (g_load_trans_old) { SDL_DestroyTexture(g_load_trans_old); g_load_trans_old = NULL; }
-    g_load_trans_old = SDL_CreateTextureFromSurface(g_ren, surf);
-    SDL_DestroySurface(surf);
+    g_load_trans_old = snap;
     if (!g_load_trans_old) return;
     SDL_SetTextureBlendMode(g_load_trans_old, SDL_BLENDMODE_NONE);
     if (!g_load_trans_comp) {
@@ -195,29 +311,20 @@ static void capture_free_all(void) {
 
 static void on_vm_capture(int slot) {
     if (!g_frame_tex || !g_ren) return;
-    SDL_Texture *prev = SDL_GetRenderTarget(g_ren);
-    if (!SDL_SetRenderTarget(g_ren, g_frame_tex)) return;
-    SDL_Surface *ss = SDL_RenderReadPixels(g_ren, NULL);
-    SDL_SetRenderTarget(g_ren, prev);
-    if (!ss) return;
-    int w = ss->w, h = ss->h;
-    /* force an opaque capture: render-target readback may leave alpha 0,
-       and the captured frame is drawn full-screen as an opaque background */
-    SDL_Surface *op = SDL_ConvertSurface(ss, SDL_PIXELFORMAT_ARGB8888);
-    if (op) {
-        SDL_LockSurface(op);
-        uint8_t *px = (uint8_t *)op->pixels;
-        for (int y = 0; y < op->h; y++) {
-            uint8_t *row = px + (size_t)y * op->pitch;
-            for (int x = 0; x < op->w; x++) row[x * 4 + 3] = 255;
-        }
-        SDL_UnlockSurface(op);
-        SDL_DestroySurface(ss);
-        ss = op;
-    }
-    SDL_Texture *tx = SDL_CreateTextureFromSurface(g_ren, ss);
-    SDL_DestroySurface(ss);
+    float fw = 0.0f, fh = 0.0f;
+    SDL_GetTextureSize(g_frame_tex, &fw, &fh);
+    int w = (int)fw, h = (int)fh;
+    if (w <= 0 || h <= 0) return;
+    /* GPU copy of the current frame into an offscreen target texture; the
+       captured frame is drawn full-screen as an opaque background. */
+    SDL_Texture *tx = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888,
+                                        SDL_TEXTUREACCESS_TARGET, w, h);
     if (!tx) return;
+    if (!gpu_copy_to_target(g_frame_tex, tx, NULL, NULL, 1)) {
+        SDL_DestroyTexture(tx);
+        return;
+    }
+    SDL_SetTextureBlendMode(tx, SDL_BLENDMODE_NONE);
     int idx = -1, freei = -1;
     for (int i = 0; i < CAP_MAX; i++) {
         if (g_caps[i].used && g_caps[i].slot == slot) { idx = i; break; }
@@ -313,7 +420,7 @@ static int g_sl_exists[10];
 static char g_sl_sum[10][240];
 static uint64_t g_sl_ts[10];
 static SDL_Texture *g_sl_tex[10];
-static SDL_Surface *g_sl_thumbsrc;
+static SDL_Texture *g_sl_thumbsrc;
 static int g_sl_need_thumb;
 static float g_sl_alpha = 1.0f;
 static int g_sl_closing;
@@ -3073,14 +3180,25 @@ static void save_thumbnail(int slot) {
     char bmp[720];
     slot_paths(slot, NULL, 0, bmp, sizeof(bmp));
     int tw = 128, th = 72;
-    const char *sz = cfg_get("SAVE", "SAVE_THUM_SIZE");
-    if (!sz) sz = cfg_get("LOAD", "SAVE_THUM_SIZE");
-    if (sz) {
-        int a = 0, b = 0;
-        if (sscanf(sz, "%d,%d", &a, &b) == 2 && a > 0 && b > 0) { tw = a; th = b; }
+    save_thumb_dims(&tw, &th);
+    /* The pre-save game frame was already rendered by the GPU into a
+       thumbnail-sized target texture when the SAVE UI opened; only this small
+       tile is read back for the BMP file. */
+    SDL_Surface *src = g_sl_thumbsrc ? read_texture_surface(g_sl_thumbsrc) : NULL;
+    if (!src) {
+        /* fallback (no GPU snapshot): read the current frame and scale */
+        src = SDL_RenderReadPixels(g_ren, NULL);
+        if (!src) return;
+        SDL_Surface *dst = SDL_CreateSurface(tw, th, SDL_PIXELFORMAT_RGB24);
+        if (dst) {
+            SDL_SetSurfaceBlendMode(dst, SDL_BLENDMODE_NONE);
+            SDL_BlitSurfaceScaled(src, NULL, dst, NULL, SDL_SCALEMODE_LINEAR);
+            SDL_SaveBMP(dst, bmp);
+            SDL_DestroySurface(dst);
+        }
+        SDL_DestroySurface(src);
+        return;
     }
-    SDL_Surface *src = g_sl_thumbsrc ? g_sl_thumbsrc : SDL_RenderReadPixels(g_ren, NULL);
-    if (!src) return;
     SDL_Surface *dst = SDL_CreateSurface(tw, th, SDL_PIXELFORMAT_RGB24);
     if (dst) {
         SDL_SetSurfaceBlendMode(dst, SDL_BLENDMODE_NONE);
@@ -3088,7 +3206,7 @@ static void save_thumbnail(int slot) {
         SDL_SaveBMP(dst, bmp);
         SDL_DestroySurface(dst);
     }
-    if (src != g_sl_thumbsrc) SDL_DestroySurface(src);
+    SDL_DestroySurface(src);
 }
 
 static void off_systime_now(unsigned char *p) {
@@ -3356,14 +3474,14 @@ static int load_slot(int slot, Event *ev, int *have, int *sel,
     audio_restore_bgm(bgm, pos);
     if (load_trans_wanted()) {
         /* opt-in block-wipe transition from pre-load screen to loaded scene */
-        SDL_Surface *olds = NULL;
+        SDL_Texture *olds = NULL;
         if (g_old_snap_fresh && g_old_snap) { olds = g_old_snap; g_old_snap = NULL; }
-        else if (g_old_snap) { SDL_DestroySurface(g_old_snap); g_old_snap = NULL; }
+        else if (g_old_snap) { SDL_DestroyTexture(g_old_snap); g_old_snap = NULL; }
         g_old_snap_fresh = 0;
-        if (!olds) olds = capture_frame_surface_now();
+        if (!olds) olds = capture_frame_texture_now();
         if (olds) load_transition_begin(olds);
     } else if (g_old_snap) {
-        SDL_DestroySurface(g_old_snap); g_old_snap = NULL; g_old_snap_fresh = 0;
+        SDL_DestroyTexture(g_old_snap); g_old_snap = NULL; g_old_snap_fresh = 0;
     }
     g_shown_bg[0] = 0;
     g_bgtex = NULL;
@@ -3464,7 +3582,7 @@ static void slot_ui_free(void) {
     for (int i = 0; i < 10; i++) {
         if (g_sl_tex[i]) { SDL_DestroyTexture(g_sl_tex[i]); g_sl_tex[i] = NULL; }
     }
-    if (g_sl_thumbsrc) { SDL_DestroySurface(g_sl_thumbsrc); g_sl_thumbsrc = NULL; }
+    if (g_sl_thumbsrc) { SDL_DestroyTexture(g_sl_thumbsrc); g_sl_thumbsrc = NULL; }
 }
 
 static void slots_reload(void) {
@@ -3527,7 +3645,7 @@ static void slot_ui_finish_close(void) {
     g_sl_closing = 0;
     g_sl_alpha = 0.0f;
     g_sl_need_thumb = 0;
-    if (g_old_snap) { SDL_DestroySurface(g_old_snap); g_old_snap = NULL; }
+    if (g_old_snap) { SDL_DestroyTexture(g_old_snap); g_old_snap = NULL; }
     g_old_snap_fresh = 0;
     g_sl_del_armed = 0;
     g_sl_del_dialog = 0;
@@ -3556,7 +3674,7 @@ static void slot_ui_open(int mode) {
         g_sl_need_thumb = 1;
     } else if (mode == 1 && load_trans_wanted()) {
         /* clean pre-load screenshot for the optional block transition */
-        if (g_old_snap) { SDL_DestroySurface(g_old_snap); g_old_snap = NULL; }
+        if (g_old_snap) { SDL_DestroyTexture(g_old_snap); g_old_snap = NULL; }
         g_old_snap_fresh = 0;
         g_want_old_snap = 1;
     }
@@ -3855,7 +3973,7 @@ static void confirm_open_action(int kind, int slot, int action) {
     g_confirm_slot = slot;
     g_confirm_action = action;
     if ((action == 2 || action == 3) && load_trans_wanted()) {
-        if (g_old_snap) { SDL_DestroySurface(g_old_snap); g_old_snap = NULL; }
+        if (g_old_snap) { SDL_DestroyTexture(g_old_snap); g_old_snap = NULL; }
         g_old_snap_fresh = 0;
         g_want_old_snap = 1;
     }
@@ -6741,17 +6859,30 @@ int main(int argc, char **argv) {
         if (have && ev.type == EV_INHERIT_LOAD) draw_inherit_load_ui(&ev, sel);
 
         if (g_want_old_snap) {
-            if (g_old_snap) SDL_DestroySurface(g_old_snap);
-            g_old_snap = SDL_RenderReadPixels(g_ren, NULL);
+            if (g_old_snap) { SDL_DestroyTexture(g_old_snap); g_old_snap = NULL; }
+            g_old_snap = capture_frame_texture_now();
             g_old_snap_fresh = g_old_snap != NULL;
             g_want_old_snap = 0;
-            if (getenv("SIM_TRACE") && g_old_snap)
+            if (getenv("SIM_TRACE") && g_old_snap) {
+                float fw = 0.0f, fh = 0.0f;
+                SDL_GetTextureSize(g_old_snap, &fw, &fh);
                 fprintf(stderr, "[loadtrans] captured pre-load frame %dx%d\n",
-                        g_old_snap->w, g_old_snap->h);
+                        (int)fw, (int)fh);
+            }
         }
         if (g_sl_open == 2 && g_sl_need_thumb) {
-            if (g_sl_thumbsrc) SDL_DestroySurface(g_sl_thumbsrc);
-            g_sl_thumbsrc = SDL_RenderReadPixels(g_ren, NULL);
+            if (g_sl_thumbsrc) { SDL_DestroyTexture(g_sl_thumbsrc); g_sl_thumbsrc = NULL; }
+            int tw = 128, th = 72;
+            save_thumb_dims(&tw, &th);
+            g_sl_thumbsrc = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888,
+                                              SDL_TEXTUREACCESS_TARGET, tw, th);
+            if (g_sl_thumbsrc) {
+                SDL_SetTextureBlendMode(g_sl_thumbsrc, SDL_BLENDMODE_NONE);
+                if (!gpu_copy_to_target(g_frame_tex, g_sl_thumbsrc, NULL, NULL, 1)) {
+                    SDL_DestroyTexture(g_sl_thumbsrc);
+                    g_sl_thumbsrc = NULL;
+                }
+            }
             g_sl_need_thumb = 0;
         }
         if (g_side_open) draw_side_menu();
