@@ -175,6 +175,7 @@ if(LINUX)
     )
     list(APPEND KRKRSDL_PLUGINS_SRC
         ${KRKRSDL_PLUGINS_PATH}/krkrlive2d.cpp
+        ${KRKRSDL_PLUGINS_PATH}/krkrgles.cpp
         ${KRKRSDL_PLUGINS_PATH}/live2d_gl_bridge.cpp
         ${KRKRSDL_CUBISM_FRAMEWORK_SRC}
     )
