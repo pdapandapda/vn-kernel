@@ -20709,3 +20709,131 @@ cargo check -p yu-emote-host -p yu-host-android
 - 发现既有 warning(非本次改动):`serica_player.inc:318` 的 `'\\0'` 是多字符
   常量,实际写入 `'0'` 而非 NUL,建议后续单独修正。
 
+
+## 成果 COPY-RESIZED-RECT (2026-12-17) · 修复 5xx 立绘淡入归位被竖切:`COPY2` 目标矩形取源层当前矩形
+
+### 改动
+
+- `crates/yu-gfx/src/state.rs::cgact_copy`:源层尺寸优先 `display_rect` →
+  `Image.size` → 纹理来源(资产/旧快照/影片/1×1),与 `query_layer_size`
+  (`CGINFO`)同序。修前源层纹理为 `Snapshot` 时直接取旧快照显示尺寸
+  (750×1747),无视 `RESIZE` 已改写的 `Image.size`(1086×1897)。
+- `crates/yu-gfx/tests/parity_fixes.rs`:新增
+  `copy2_from_resized_snapshot_layer_records_resized_rect`(RESIZE 加边后
+  `COPY2`,断言目标 `CGINFO[SX/SY]` = 1086×1897)。
+- `docs/divergences/DIV-GFX-104-copy-resized-source-rect.md`:根因/取证/修法归档。
+
+### 证据
+
+- `<v555-1>`(0.554)桌面步进捕获(`cap-uni` engine 1792..2134):
+  过渡 `b→V size sx=1005 x2=1085`(完整)→ 归位 `COPY2 a→B; B→V size sx=669 x2=749`(竖切);
+  完整帧与竖切帧左 669 列逐像素一致(mean diff 0.00)。
+- 反推 `es.CGACT_SIZE`(s89 pc2089):`X2=lsx-1`、`SIZE_X=msx+mlx-1`;xsl 1086→1005(正常),
+  750→669(截断)。归位帧源 `SPLBUF601` 在 `COPY2` 源 `SPLBUFa601` RESIZE(750+335.8=1086,
+  1747+150=1897)之后,应读到 1086。
+
+### 验证
+
+```text
+cargo test -p yu-gfx --test parity_fixes copy2_from_resized_snapshot_layer_records_resized_rect
+  旧逻辑 → FAIL `left: Int(750) right: Int(1086)`
+  修复后 → ok
+cargo test -p yu-gfx → 全量通过(无回归)
+```
+
+## 成果 SAVE-THUMB-FROZEN (2026-12-17) · 历史屏幕复制缩略图取命令时刻冻结快照
+
+### 改动
+
+- `crates/yu-gfx/src/state.rs`:新增只读访问器 `screen_snapshot(CopyId)` / `frame_number()`。
+- `crates/yu-render/soft/src/render.rs`:新增 `SoftRenderer::compose_frozen_screen`,
+  与主渲染 `CopySource::Screen` 命中 `frame.screen_snapshots` 同口径,并保存/恢复
+  `diffusion_seed`。
+- `crates/yu-engine/src/capture.rs`:新增 `frozen_screen_pixels`;`screen_frame_for`
+  的 `CopySource::Screen` 分支优先取历史冻结 `ScreenSnapshot`(后端快照注册表/镜像
+  → 软合成),再回退既有同帧屏幕面/上一呈现面。
+- `crates/yu-engine/tests/capture_snapshot.rs`:新增
+  `historical_screen_copy_thumbnail_uses_frozen_screen_snapshot`(帧 2 屏幕复制到
+  SLTEMP_→SLTEMP,帧 3 UI 覆盖,帧 4 保存;断言取红 CG 非绿 UI)。
+- `docs/divergences/DIV-GFX-105-save-thumbnail-frozen-screen-snapshot.md`:归档。
+
+### 验证
+
+```text
+cargo test -p yu-engine --test capture_snapshot   # 6 passed
+cargo test -p yu-gfx                             # 全量通过
+cargo test -p yu-backend-soft                    # 全量通过
+```
+
+## 成果 SAVE-LAYOUT-5XX (2026-12-17) · 缩略图块布局按 5xx 商业族统一 A=1680/+0x88
+
+### 改动
+
+- `crates/yu-rt/src/semantics.rs`:`save_image` 改为按 `is_v555_family_version`
+  (500..=555)门控 `V555`,不再只枚举 554/555;556/600 保持 `ContainerProfile`。
+- `crates/yu-engine/src/engine.rs`:注释同步为 5xx 商业族门控。
+- `docs/divergences/DIV-RT-079-v500-commercial-family.md`:勘误原 0.500
+  `ContainerProfile` 条目;新增 `DIV-RT-089-save-image-layout-5xx-family.md`
+  (0.554 官方存档 DNO=3 A=1680/+0x88;0.500 官方 exe LOAD VA `0x475aab`
+  硬校验 `cmp esi,0x690`,w/h 读 +0x88/+0x8c)。
+
+### 验证
+
+```text
+cargo test -p yu-rt --lib semantics               # 2 passed(500/501/553/554/555→V555;556/600→ContainerProfile)
+```
+
+## 成果 ONMOUSE-BLACK-UNDERLAY (2026-12-17) · 0.479 存档槽位 `E=0` 透明 mask 在不透明纯黑底图上恢复整块命中
+
+### 改动
+
+- `crates/yu-gfx/src/state.rs::query_onmouse`:`ONMOUSE` 对 `E=0` 全透明层穿透到
+  下层可见像素后，若 RGB=0 且 alpha≠0（`back_load.png` 槽位内 `(0,0,0,255)`），
+  以 alpha 作为命中值；保留真彩像素原值，`ONMOUSE2/ONMOUSE3/COLOR` 不变。
+- `crates/yu-gfx/tests/info_query.rs`:新增
+  `invisible_mask_onmouse_hits_over_opaque_black_underlay`。
+- `docs/divergences/DIV-GFX-106-onmouse-opaque-black-underlay.md`:取证与根因归档。
+
+### 证据
+
+- `<v479-x>`:0.479 `es_Button.yst` MOUSECHECK
+  `CGINFO[ONMOUSE]` → `@over=(@col>=MAP.A=1)`；`BT.MASK` 为全透明 436×105 YCG，
+  `back_load.png` 槽位内部 `(0,0,0,255)`。
+- 实机 trace(主线程):731 次 mask 查询 557 次采到 `(0,0,0,255)`→RGB 0，仅 169 次
+  彩色像素非 0（bbox ≈x476..564/y206..342）→“只有一小块”。
+- 宿主 `window=1280x800 viewport=1280x800` 1:1；stash 后干净 HEAD 重编译同样复现
+  → 非 2026-12-17 工作区 5xx 改动引起。
+
+### 验证
+
+```text
+cargo test -p yu-gfx --test info_query invisible_mask_onmouse_hits_over_opaque_black_underlay
+  1 passed
+主人实机验证修复 release 0.479:存档/读档槽位整块 hover/点击恢复正常
+```
+
+## 成果 DOCS-DISCLAIMER-LICENSES (2026-12-20) · README 去图与免责声明、第三方许可补齐 FFmpeg / yu-emote
+
+### 改动
+
+- 删除 `docs/assets/` 全部图片（logo、演示截图、补丁截图、Android 实机图）；
+  README.md / README.en.md 移除演示区块与所有本地图片引用，替换为适配本项目的
+  中英文免责声明（项目定位、禁止用途、内容与数据、使用者责任、无担保与责任限制、
+  知情后的处置、许可关系）。
+- 第三方许可补齐：`third_party/licenses/LGPL-2.1.txt` 与
+  `third_party/licenses/FFmpeg-LICENSE.md`（取自 FFmpeg 7.1.1 源码包）；
+  `yu-emote` 子模块改记为整体 GPL-3.0-or-later（含内嵌 Serica、MPL-2.0 派生文件、
+  可选 demo 的 ANGLE），并注明经 `yu-emote-host` 接入工作区/Android 产物；
+  增列 Android NDK `libc++_shared.so`（Apache-2.0 WITH LLVM-exception）。
+- `tools/release/gen_third_party_notices.py` 同步第 1 节与说明，重新生成
+  `THIRD-PARTY-NOTICES.md`；更新 `NOTICE`、`third_party/licenses/README.md`、
+  `docs/release.md`。
+
+### 验证
+
+```text
+python tools/release/gen_third_party_notices.py
+  wrote THIRD-PARTY-NOTICES.md (63081 bytes)
+grep -rn 'docs/assets' README.md README.en.md docs/ crates/ android/ tools/ .github/
+  无命中（PROGRESS.md 历史记录除外）
+```

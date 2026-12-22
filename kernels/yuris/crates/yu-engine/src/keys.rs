@@ -62,6 +62,8 @@ pub enum KeySource {
     /// `label` 是候选来源(诊断用);V2 的 RETURNCODE opcode 随 ysc 表变化,
     /// 因此校验必须带命令表(见 `yu_format::ystb::Segments::decrypt_with_table`)。
     V2Probe { label: &'static str },
+    /// 启动探测缓存命中(内容来自上次计算的来源描述)。
+    Cache { describe: String },
 }
 
 impl KeySource {
@@ -78,6 +80,7 @@ impl KeySource {
                 path.file_name().unwrap_or_default().to_string_lossy()
             ),
             KeySource::V2Probe { label } => format!("v2-probe:{label}"),
+            KeySource::Cache { describe } => format!("{describe} (cached)"),
         }
     }
 }
@@ -154,7 +157,29 @@ impl Project {
                 source: KeySource::Explicit,
             });
         }
+        if let Some(cached) = crate::startup_cache::read(self, "script_key") {
+            if let Some((hex, describe)) = cached.split_once('\t') {
+                if let Ok(bytes) = ScriptKey::parse_hex(hex) {
+                    return Ok(ScriptKey {
+                        bytes,
+                        source: KeySource::Cache {
+                            describe: describe.to_string(),
+                        },
+                    });
+                }
+            }
+        }
+        let key = self.resolve_script_key_uncached()?;
+        let hex: String = key.bytes.iter().map(|b| format!("{b:02x}")).collect();
+        crate::startup_cache::write(
+            self,
+            "script_key",
+            &format!("{hex}\t{}", key.source.describe()),
+        );
+        Ok(key)
+    }
 
+    fn resolve_script_key_uncached(&self) -> Result<ScriptKey, Failure> {
         let (samples, command_count, table) = self.load_key_samples()?;
         if samples.is_empty() {
             // 没有脚本可验:保持默认值(缺表/缺脚本会在 boot 阶段显式报错)。

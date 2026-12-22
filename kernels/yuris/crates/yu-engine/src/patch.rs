@@ -422,6 +422,15 @@ fn attach_uif(profile: &mut PatchProfile, project: &Project) -> Result<(), Failu
 }
 
 fn detect_route(project: &Project) -> Result<PatchProfile, Failure> {
+    // 缓存只保存“无 codecs.json / 无 sjis_ext.bin”时后段判定的结果;文件名
+    // 指纹已覆盖 root 顶层文件与包大小/mtime,新增/修改 manifest 或隧道文件
+    // 都会让旧缓存失配。
+    if let Some(cached) =
+        crate::startup_cache::read(project, "patch_route").and_then(|raw| decode_route(&raw))
+    {
+        return Ok(cached);
+    }
+
     if let Some(manifest) = read_manifest(project)? {
         return Ok(manifest);
     }
@@ -439,8 +448,104 @@ fn detect_route(project: &Project) -> Result<PatchProfile, Failure> {
         });
     }
 
+    // 剩余路线(`YURIS_TOOLS` 签名 / v555 静态表 / 脚本字面量自证)要扫描
+    // 根目录 exe/dll 或最多 512 个脚本,结果按工程文件指纹缓存;缓存只影响
+    // 下次启动耗时,不改变优先级与判定语义。
+    let profile = detect_route_after_tunnel(project);
+    if let Some(raw) = encode_route(&profile) {
+        crate::startup_cache::write(project, "patch_route", &raw);
+    }
+    Ok(profile)
+}
+
+/// 补丁编码路线缓存编解码(制表/换行无关的单行编码;证据里只含 ASCII 文本)。
+const ROUTE_CACHE_VERSION: &str = "route-v2";
+const ROUTE_CACHE_SEP: char = '\u{1f}';
+
+fn sanitize_cache_field(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| match ch {
+            '\n' | '\r' | ROUTE_CACHE_SEP => ' ',
+            other => other,
+        })
+        .collect()
+}
+
+fn encode_route(profile: &PatchProfile) -> Option<String> {
+    if profile.tunnel.is_some() {
+        return None;
+    }
+    let mut fields = vec![
+        ROUTE_CACHE_VERSION.to_string(),
+        profile.kind.as_str().to_string(),
+        profile.execution.as_str().to_string(),
+        profile.text_default.as_str().to_string(),
+        profile.name.as_str().to_string(),
+        profile.source.as_str().to_string(),
+        profile.evidence.len().to_string(),
+    ];
+    for evidence in &profile.evidence {
+        fields.push(sanitize_cache_field(evidence));
+    }
+    Some(fields.join(&ROUTE_CACHE_SEP.to_string()))
+}
+
+fn decode_route(raw: &str) -> Option<PatchProfile> {
+    let parts: Vec<&str> = raw.split(ROUTE_CACHE_SEP).collect();
+    if parts.len() < 7 || parts[0] != ROUTE_CACHE_VERSION {
+        return None;
+    }
+    let kind = match parts[1] {
+        "original" => PatchKind::Original,
+        "gbk" => PatchKind::Gbk,
+        "big5" => PatchKind::Big5,
+        "cp949" => PatchKind::Cp949,
+        "cp1252" => PatchKind::Cp1252,
+        "tunnel" => PatchKind::Tunnel,
+        "utf8" => PatchKind::Utf8,
+        _ => return None,
+    };
+    let decode_codec = |value: &str| match value {
+        "cp932" => Some(Codec::Cp932),
+        "gbk" => Some(Codec::Gbk),
+        "big5" => Some(Codec::Big5),
+        "cp949" => Some(Codec::Cp949),
+        "cp1252" => Some(Codec::Cp1252),
+        "utf8" => Some(Codec::Utf8),
+        _ => None,
+    };
+    let execution = decode_codec(parts[2])?;
+    let text_default = decode_codec(parts[3])?;
+    let name = decode_codec(parts[4])?;
+    let source = match parts[5] {
+        "cli" => PatchSource::Cli,
+        "manifest" => PatchSource::Manifest,
+        "heuristic" => PatchSource::Heuristic,
+        "default" => PatchSource::Default,
+        _ => return None,
+    };
+    let count: usize = parts[6].parse().ok()?;
+    if parts.len() != 7 + count {
+        return None;
+    }
+    let evidence = parts[7..].iter().map(|item| (*item).to_string()).collect();
+    Some(PatchProfile {
+        kind,
+        execution,
+        text_default,
+        name,
+        tunnel: None,
+        font: None,
+        uif: None,
+        source,
+        evidence,
+    })
+}
+
+fn detect_route_after_tunnel(project: &Project) -> PatchProfile {
     if has_yuris_tools_signature(project) {
-        return Ok(PatchProfile {
+        return PatchProfile {
             kind: PatchKind::Gbk,
             execution: Codec::Gbk,
             text_default: Codec::Gbk,
@@ -451,7 +556,7 @@ fn detect_route(project: &Project) -> Result<PatchProfile, Failure> {
                     .to_string(),
             ],
             ..PatchProfile::default()
-        });
+        };
     }
 
     // v555:exe 里的 256 字节静态 lead 表(`DAT_0059b0c0`)就是该构建的
@@ -504,7 +609,7 @@ fn detect_route(project: &Project) -> Result<PatchProfile, Failure> {
             },
         };
         profile.evidence.push(evidence);
-        return Ok(profile);
+        return profile;
     }
 
     // 非 v555 的本地化定制构建(0.481/0.494 等):exe 静态表不参与探测,
@@ -516,7 +621,7 @@ fn detect_route(project: &Project) -> Result<PatchProfile, Failure> {
     // 构成合法 UTF-8(`0x81..` 在 UTF-8 里是非法首字节),所以不会把
     // 日文/简中原版误判。样本不足/平局 ⇒ 保持 CP932(不猜)。
     if let Some(evidence) = detect_utf8_by_script_literals(project) {
-        return Ok(PatchProfile {
+        return PatchProfile {
             kind: PatchKind::Utf8,
             execution: Codec::Utf8,
             text_default: Codec::Utf8,
@@ -524,10 +629,10 @@ fn detect_route(project: &Project) -> Result<PatchProfile, Failure> {
             source: PatchSource::Heuristic,
             evidence: vec![evidence],
             ..PatchProfile::default()
-        });
+        };
     }
 
-    Ok(PatchProfile::default())
+    PatchProfile::default()
 }
 
 /// 脚本字面量采样 → UTF-8 证据(`None` = 不是 UTF-8 或样本不足)。

@@ -113,6 +113,11 @@ pub fn from_args(tokens: Vec<String>) -> CliResult<()> {
             .map_err(|d| Failure::usage(format!("--patch: {d}")))?,
         None => yu_engine::patch::PatchSelection::default(),
     };
+    // 显式脚本密钥(与 headless 同一套解析/校验;缺省 = 启动时解析并缓存)。
+    let script_key = match args.flag("script-key") {
+        Some(value) => Some(crate::run::parse_script_key(&value)?),
+        None => None,
+    };
     // 运行时翻译文件(与 headless 同一键)。
     let translate = args.flag("translate").map(PathBuf::from);
     // 宿主默认字体(与 headless 同一套 `font_options`:family 或字体文件)。
@@ -246,8 +251,8 @@ pub fn from_args(tokens: Vec<String>) -> CliResult<()> {
         warm_text: true,
         font,
         font_lock,
-        // 脚本密钥缺省由启动期解析(exe 扫描/数据自举/默认值)。
-        script_key: None,
+        // 脚本密钥:显式优先;缺省由启动期解析(带启动探测缓存)。
+        script_key,
         save_codec,
         // 补丁编码:缺省按工具产出自动识别,可用 `--patch` 覆盖。
         patch,
