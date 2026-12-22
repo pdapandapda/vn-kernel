@@ -15,3 +15,6 @@ kernels/krkr/build-linux-exe/
 kernels/yuris/target/
 kernels/siglus/target/
 kernels/artemis/build/
+
+# Switch 构建产物
+**/build-switch/

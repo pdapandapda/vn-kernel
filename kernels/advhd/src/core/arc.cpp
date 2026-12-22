@@ -9,7 +9,13 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#ifndef __SWITCH__
 #include <sys/mman.h>
+#else
+#ifndef MAP_FAILED
+#define MAP_FAILED ((void *) -1)
+#endif
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -18,7 +24,11 @@
 // ---------------------------------------------------------------------------
 ArcArchive::~ArcArchive()
 {
+#ifdef __SWITCH__
+    if (data_) free(data_);
+#else
     if (data_ && data_ != MAP_FAILED) munmap(data_, size_);
+#endif
 }
 
 bool ArcArchive::open(const std::string &path)
@@ -35,7 +45,22 @@ bool ArcArchive::open(const std::string &path)
         return false;
     }
     size_ = (size_t)st.st_size;
+#ifdef __SWITCH__
+    // Horizon has no mmap(): read the whole archive into the heap instead.
+    void *p = malloc(size_);
+    if (p) {
+        size_t got = 0;
+        while (got < size_) {
+            ssize_t r = ::read(fd, (uint8_t *)p + got, size_ - got);
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+        if (got != size_) { free(p); p = nullptr; }
+    }
+    if (!p) p = (void *)(uintptr_t)-1;
+#else
     void *p = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
+#endif
     ::close(fd);
     if (p == MAP_FAILED) {
         size_ = 0;

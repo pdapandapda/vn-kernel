@@ -24,7 +24,24 @@ YURIS_DIR  := $(ROOT)/kernels/yuris
 SIGLUS_DIR := $(ROOT)/kernels/siglus
 ARTEMIS_DIR := $(ROOT)/kernels/artemis
 
-.PHONY: all kernels frontend lune advhd krkr krkr-exe yuris siglus artemis clean install uninstall sync-upstream
+.PHONY: all kernels frontend lune advhd krkr krkr-exe yuris siglus artemis vnrun-switch lune-switch advhd-switch artemis-switch krkr-switch siglus-switch switch-kernels switch clean install uninstall sync-upstream
+
+# Switch 统一前端 vnrun（launcher NRO）: build/switch/vnrun_switch.nro
+vnrun-switch:
+	bash $(ROOT)/scripts/build_vnrun_switch.sh
+lune-switch:
+	bash $(ROOT)/scripts/build_lune_switch.sh
+advhd-switch:
+	bash $(ROOT)/scripts/build_advhd_switch.sh
+artemis-switch:
+	bash $(ROOT)/scripts/build_artemis_switch.sh
+krkr-switch:
+	bash $(ROOT)/scripts/build_krkr_switch.sh
+siglus-switch:
+	bash $(ROOT)/scripts/build_siglus_switch.sh
+switch-kernels: lune-switch advhd-switch artemis-switch krkr-switch siglus-switch
+# 全部 Switch 产物（启动器 + 已移植内核 NRO）输出到 build/switch/
+switch: vnrun-switch switch-kernels
 
 all: frontend kernels
 

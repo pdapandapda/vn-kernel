@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include <switch.h>
 #include <switch/nvidia/address_space.h>
@@ -237,7 +238,25 @@ static void exit_audio(void) {
     if (audio_renderer_initialized) audrenExit();
 }
 
-int main(void) {
+/* vnrun chain-load passes the detected game directory (or Scene.pck) as
+ * argv[1].  With no argument keep the original fixed-location behaviour. */
+static const char* select_game_root_arg(int argc, char** argv) {
+    static char dirbuf[1024];
+    if (argc > 1 && argv[1] && argv[1][0]) {
+        struct stat st;
+        if (stat(argv[1], &st) == 0) {
+            if (S_ISDIR(st.st_mode)) return argv[1];
+            if (S_ISREG(st.st_mode)) {
+                snprintf(dirbuf, sizeof(dirbuf), "%s", argv[1]);
+                char* slash = strrchr(dirbuf, '/');
+                if (slash) { *slash = '\0'; return dirbuf; }
+            }
+        }
+    }
+    return select_game_root();
+}
+
+int main(int argc, char** argv) {
     /* libnx's default __appInit has already called fsInitialize() and
      * fsdevMountSdmc() before main. Mount the NRO payload only after that
      * startup path has completed, and never hide a mount failure. */
@@ -255,7 +274,7 @@ int main(void) {
     initialize_audio();
 
     siglus_switch_log_message("siglus_switch: engine-create begin\n");
-    void* engine = siglus_switch_engine_create(select_game_root(),
+    void* engine = siglus_switch_engine_create(select_game_root_arg(argc, argv),
                                                siglus_gpu_display_width(),
                                                siglus_gpu_display_height());
     if (engine == NULL) {

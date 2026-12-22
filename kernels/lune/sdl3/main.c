@@ -895,6 +895,8 @@ static void fonts_close_all(void) {
    advances, so stale entries must not survive a font swap. */
 static int load_fonts(void) {
     static const char *sans_paths[] = {
+        "romfs:/DroidSansFallback.ttf",
+        "sdmc:/switch/vnrun/DroidSansFallback.ttf",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
         "/usr/share/fonts/truetype/vlgothic/VL-Gothic-Regular.ttf",
@@ -902,6 +904,8 @@ static int load_fonts(void) {
         NULL
     };
     static const char *serif_paths[] = {
+        "romfs:/DroidSansFallback.ttf",
+        "sdmc:/switch/vnrun/DroidSansFallback.ttf",
         "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",

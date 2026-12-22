@@ -1,0 +1,76 @@
+# vnrun for Nintendo Switch
+
+Switch 版统一前端（launcher NRO）：浏览 SD 卡目录、按 `frontend/vnrun.c` 的同一套规则
+识别六种内核（lune / advhd / krkr / yuris / siglus / artemis），再通过 libnx
+`envSetNextLoad()` 链式启动对应的内核 NRO，并把识别到的目标路径作为 `argv[1]` 传入。
+
+操作界面沿用 `kernels/krkr/cpp/environ/sdl3/switch_launcher.cpp`：1280x720 逻辑布局、
+TV 自动缩放、libnx 手柄 + 触摸、右上角“设置”查看六个内核 NRO 状态。
+
+## 产物与目录布局
+
+`make switch`（或单独 `make vnrun-switch` / `make lune-switch` / ...）输出：
+
+```
+build/switch/
+  vnrun_switch.nro
+  kernels/
+    lune.nro      (已移植)
+    advhd.nro     (已移植)
+    krkr.nro      (在 krkrsdl3 原有 Switch 移植上构建，启用 NVK Vulkan + GL)
+    siglus.nro    (在 siglus platform/switch 原有移植上构建，支持 argv 目标)
+    artemis.nro   (新增 SDL3 GLES2 host + GLFW 兼容层)
+    yuris.nro     (尚未移植，见下)
+```
+
+部署到 SD 卡时把 `build/switch/` 整个复制到 `sdmc:/switch/vnrun/`，即：
+
+```
+sdmc:/switch/vnrun/vnrun_switch.nro
+sdmc:/switch/vnrun/kernels/<id>.nro
+```
+
+从 hbmenu 启动 `vnrun_switch.nro`。内核 NRO 的查找顺序：
+`<vnrun.nro 所在目录>/kernels/<id>.nro`、`<所在目录>/<id>.nro`、
+`sdmc:/switch/vnrun/kernels/<id>.nro`、`sdmc:/switch/vnrun/<id>.nro`、
+`sdmc:/switch/<id>.nro`、`sdmc:/switch/<id>_switch.nro`，以及 krkr/siglus 的旧路径
+（`sdmc:/switch/krkrsdl3.nro`、`sdmc:/switch/siglus_rs/siglus_switch.nro`）。
+
+## 构建依赖
+
+1. devkitPro：`switch-dev`（devkitA64 + libnx + switch-cmake + switch-tools）。
+2. Switch portlibs（装到 `/opt/devkitpro/portlibs/switch`）：
+   - SDL3-Switch：`SnepOMatic/SDL3-Switch` 分支 `develop/switch-sdl-3.4.0`（静态库）
+   - SDL3_ttf 3.3.0、SDL3_image 3.2.6（静态库，附带 freetype/harfbuzz/png/zlib 等）
+   - ffmpeg 7.1、libvorbis / libogg / libopus、libpng、libjpeg-turbo、libwebp 等 DKP 包
+   - mesa-switch：上游 `danfromtico/mesa-switch` main + `pdapandapda/mesa-switch`
+     `fix/switch-docker-nvk-rust-cross` 的 Docker/NVK 修复（已 rebase 到上游）：
+     OpenGL/EGL 由 `build-opengl.sh` 生成，NVK `libvulkan.a` 由 `build-switch.sh`（Docker）生成。
+3. siglus 内核额外需要 `rustup toolchain install nightly-2026-01-20 --component rust-src`。
+
+## 已做的移植改动
+
+- 前端：`frontend/switch/vnrun_switch.cpp` + `frontend/switch/Makefile`；
+  构建入口 `scripts/build_vnrun_switch.sh`、顶层 `make vnrun-switch`。
+- lune：`kernels/lune/sdl3/iconv_switch.c`（Switch 无 iconv 实现，内置 CP932/GBK/GB18030
+  与 UTF-8/UTF-16LE 转换表）；字体候选加入 `romfs:/DroidSansFallback.ttf`；
+  `scripts/build_lune_switch.sh`。
+- advhd：`src/core/arc.cpp` 在 `__SWITCH__` 下用堆读取替代 mmap；
+  `src/platform/iconv_switch.c` 同上；字体候选加入 romfs；Lua 5.3 去掉 `LUA_USE_POSIX`
+  并以 `LLONG_MAX` 宏适配 newlib；`scripts/build_advhd_switch.sh`。
+- krkr：复用仓库内 `NINTENDO_SWITCH` cmake 构建（GL + NVK Vulkan）；
+  `scripts/build_krkr_switch.sh`。
+- siglus：`platform/switch/runtime/source/main.c` 支持 `argv[1]` 指定游戏目录/
+  `Scene.pck`（无参数时保持原固定路径行为）；`scripts/build_siglus_switch.sh`。
+- artemis：`platform/switch/glfw_shim/`（GLFW 3.3 子集基于 SDL3 实现，含触摸/手柄到
+  鼠标的映射）、`platform/switch/posix_shim.c`（pread/pipe/waitpid/execvp 桩）；
+  `scripts/build_artemis_switch.sh`。
+
+## 未完成
+
+- **yuris**：引擎桌面 host 依赖 winit/wgpu/egui（`yu-host-desktop` 约 8.7k 行），
+  Switch 需要基于 SDL3 + `yu-render/soft` 重写宿主并处理 Rust nightly build-std 与
+  libc stat/dirent 补丁，尚未移植，因此没有 `yuris.nro`。前端的 yuris 识别与链式
+  启动已就绪，放入 `yuris.nro` 即可使用。
+- 单个大 NRO 静态集成六内核的方案未实施：krkr/siglus 体量与符号冲突风险过高，
+  目前只验证并交付“启动器 NRO + 内核 NRO”形态。
