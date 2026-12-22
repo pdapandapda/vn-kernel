@@ -157,3 +157,30 @@ endif()
 if(NOT OHOS AND ENABLE_AUTOTEST)
     list(APPEND KRKRSDL_PLUGINS_SRC ${KRKRSDL_PLUGINS_PATH}/autotest.cpp)
 endif()
+# Live2D Cubism（PocketKrKr krkrlive2d 移植）
+if(LINUX)
+    set(KRKRSDL_CUBISM_PATH ${KRKRSDL_PLUGINS_PATH}/cubism)
+    file(GLOB KRKRSDL_CUBISM_FRAMEWORK_SRC
+        ${KRKRSDL_CUBISM_PATH}/Framework/*.cpp
+        ${KRKRSDL_CUBISM_PATH}/Framework/Effect/*.cpp
+        ${KRKRSDL_CUBISM_PATH}/Framework/Id/*.cpp
+        ${KRKRSDL_CUBISM_PATH}/Framework/Math/*.cpp
+        ${KRKRSDL_CUBISM_PATH}/Framework/Model/*.cpp
+        ${KRKRSDL_CUBISM_PATH}/Framework/Motion/*.cpp
+        ${KRKRSDL_CUBISM_PATH}/Framework/Physics/*.cpp
+        ${KRKRSDL_CUBISM_PATH}/Framework/Rendering/*.cpp
+        ${KRKRSDL_CUBISM_PATH}/Framework/Rendering/OpenGL/*.cpp
+        ${KRKRSDL_CUBISM_PATH}/Framework/Type/*.cpp
+        ${KRKRSDL_CUBISM_PATH}/Framework/Utils/*.cpp
+    )
+    list(APPEND KRKRSDL_PLUGINS_SRC
+        ${KRKRSDL_PLUGINS_PATH}/krkrlive2d.cpp
+        ${KRKRSDL_PLUGINS_PATH}/live2d_gl_bridge.cpp
+        ${KRKRSDL_CUBISM_FRAMEWORK_SRC}
+    )
+    set(KRKRSDL_CUBISM_CORE_LIB ${KRKRSDL_CUBISM_PATH}/Core/lib/experimental/linux/arm64/libLive2DCubismCore.a)
+    set(KRKRSDL_CUBISM_INCLUDE_DIRS
+        ${KRKRSDL_CUBISM_PATH}/Framework
+        ${KRKRSDL_CUBISM_PATH}/Core/include
+    )
+endif()

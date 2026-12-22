@@ -113,6 +113,12 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 	${KRKRSDL_TJS2_PATH}
 )
 
+if(LINUX AND KRKRSDL_CUBISM_INCLUDE_DIRS)
+    target_include_directories(${PROJECT_NAME} PRIVATE ${KRKRSDL_CUBISM_INCLUDE_DIRS})
+    target_compile_definitions(${PROJECT_NAME} PRIVATE CSM_TARGET_HARMONYOS_ES3=1)
+    target_link_libraries(${PROJECT_NAME} PRIVATE EGL GLESv2 ${KRKRSDL_CUBISM_CORE_LIB})
+endif()
+
 # 依赖库
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/tests/bpg ${CMAKE_CURRENT_BINARY_DIR}/bpg)
 target_link_libraries(${PROJECT_NAME} PRIVATE krkr_bpg)
