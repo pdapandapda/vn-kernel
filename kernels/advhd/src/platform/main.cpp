@@ -4909,6 +4909,14 @@ void printUsage(const char *argv0)
 
 int main(int argc, char **argv)
 {
+#ifdef __SWITCH__
+    // 挂载 NRO 内置 RomFS（DroidSansFallback.ttf），否则 main/luaui 里的
+    // romfs:/ 字体候选全部失败，会报 no CJK font found 并黑屏退出。
+    Result rRomfs = romfsInit();
+    std::atexit([]() { romfsExit(); });
+    if (R_FAILED(rRomfs))
+        fprintf(stderr, "[nx] romfsInit failed: 0x%08x\n", rRomfs);
+#endif
     Options o;
     const char *envGame = getenv("ADVHD_GAME");
     if (envGame) o.gameDir = envGame;
