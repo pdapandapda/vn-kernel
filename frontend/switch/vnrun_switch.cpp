@@ -789,5 +789,11 @@ static int RunFrontend(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
-    return RunFrontend(argc, argv);
+    // Mount the NRO's RomFS (contains DroidSansFallback.ttf) before any font
+    // lookup; otherwise every font candidate on romfs:/ fails and no text draws.
+    Result romfs_rc = romfsMountSelf("romfs");
+    LogLine("[vnrun] romfsMountSelf: 0x%08x", romfs_rc);
+    int rc = RunFrontend(argc, argv);
+    if (R_SUCCEEDED(romfs_rc)) romfsExit();
+    return rc;
 }
