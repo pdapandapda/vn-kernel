@@ -19,6 +19,7 @@ set(KRKRSDL_PLUGINS_SRC
     ${KRKRSDL_PLUGINS_PATH}/LayerExBase.cpp
     ${KRKRSDL_PLUGINS_PATH}/LayerExBTOA.cpp
     ${KRKRSDL_PLUGINS_PATH}/LayerExImage.cpp
+    ${KRKRSDL_PLUGINS_PATH}/LayerExAlpha.cpp
     ${KRKRSDL_PLUGINS_PATH}/LayerExMovie.cpp
     ${KRKRSDL_PLUGINS_PATH}/LayerExPerspective.cpp
     ${KRKRSDL_PLUGINS_PATH}/LayerExRaster.cpp
