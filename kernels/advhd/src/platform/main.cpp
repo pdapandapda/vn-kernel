@@ -4917,7 +4917,12 @@ int main(int argc, char **argv)
         std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
         if (a == "--game") o.gameDir = next();
-        else if (!a.empty() && a[0] != '-' && o.gameDir.empty()) o.gameDir = a;
+        // nxlink/HBL 会按空格拆分 --args，不识别引号；路径含空格时把后续裸 token
+        // 用空格拼回 gameDir（选项参数已在各自分支里被 next() 消费，不会走到这里）。
+        else if (!a.empty() && a[0] != '-') {
+            if (o.gameDir.empty()) o.gameDir = a;
+            else o.gameDir += " " + a;
+        }
         else if (a == "--script") o.script = next();
         else if (a == "--dump-script") o.dumpScript = next();
         else if (a == "--shots") o.shotsDir = next();
