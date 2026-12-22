@@ -33,6 +33,7 @@ static void StopPresentThread();
 #include "PlatformView.h"
 #include "WindowManager.h"
 #include "TVPSettings.h"
+#include "TVPSystem.h"
 #include "TVPCompositor.h"
 #include "TVPDebug.h"
 #include "switch_launcher.h"
@@ -1833,12 +1834,43 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
             break;
         }
 #endif
-        // 退出
+        // 退出（OS 要求关闭窗口 / 应用退出）
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         case SDL_EVENT_QUIT:
         {
             TVPWindow* tmpwind = TVPGetActiveWindow();
             if (tmpwind)
-                tmpwind->Close();
+            {
+                // 交给引擎的关闭流程：正常游戏会走 onCloseQuery（可弹确认框），
+                // 脚本允许后由 DoClose/Invalidate 销毁窗口并触发应用终止。
+                // 个别老游戏在关闭时的对象析构里会抛出脚本异常；不能让异常
+                // 穿过 SDL 回调把进程 abort，否则窗口和进程都会残留/报错，
+                // 这里捕获后直接按正常终止流程退出，由 SDL_AppQuit 销毁窗口。
+                try
+                {
+                    tmpwind->Close();
+                }
+                catch (const eTJSScriptError& e)
+                {
+                    SDL_Log("[CLOSE] script error while closing window: %s",
+                            e.GetMessage().AsStdString().c_str());
+                    TVPTerminateAsync(0);
+                }
+                catch (const eTJS& e)
+                {
+                    SDL_Log("[CLOSE] TJS error while closing window: %s", e.GetMessage().AsStdString().c_str());
+                    TVPTerminateAsync(0);
+                }
+                catch (...)
+                {
+                    SDL_Log("[CLOSE] unknown error while closing window");
+                    TVPTerminateAsync(0);
+                }
+            }
+            else if (!TVPTerminated)
+            {
+                TVPTerminateAsync(0);
+            }
             break;
         }
         // 切后台 / 失焦：清空触摸状态，避免残留手指把下一次触摸当成双指
