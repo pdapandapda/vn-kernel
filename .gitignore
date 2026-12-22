@@ -18,3 +18,11 @@ kernels/artemis/build/
 
 # Switch 构建产物
 **/build-switch/
+
+# vnrun 前端构建产物
+frontend/switch/build/
+frontend/switch/romfs/
+frontend/switch/vnrun_switch.elf
+frontend/switch/vnrun_switch.map
+frontend/switch/vnrun_switch.nacp
+frontend/switch/vnrun_switch.nro
