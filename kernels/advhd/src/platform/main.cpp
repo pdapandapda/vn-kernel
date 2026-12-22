@@ -27,6 +27,18 @@
 #include <unistd.h>
 #include <dirent.h>
 
+#ifdef __SWITCH__
+#include <switch.h>
+// libnx 新进程入口钩子：把 stdout/stderr 重定向到 nxlink -s 的日志服务器。
+extern "C" void userAppInit(void)
+{
+    socketInitializeDefault();
+    nxlinkStdio();
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+}
+#endif
+
 namespace {
 
 const int SCREEN_W = 1920;
@@ -4964,6 +4976,15 @@ int main(int argc, char **argv)
         return 1;
     }
     if (o.gameDir.back() == '/') o.gameDir.pop_back();
+
+    // 也允许直接把单个 .arc 文件路径传进来（如 .../Rio.arc）：取其所在目录作为 gameDir。
+    struct stat gst{};
+    if (stat(o.gameDir.c_str(), &gst) == 0 && !S_ISDIR(gst.st_mode)) {
+        const size_t slash = o.gameDir.find_last_of("/\\");
+        if (slash == std::string::npos) o.gameDir = ".";
+        else if (slash == 0) o.gameDir = "/";
+        else o.gameDir = o.gameDir.substr(0, slash);
+    }
 
     Game game;
     if (!game.init(o.gameDir)) {

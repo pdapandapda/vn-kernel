@@ -295,6 +295,7 @@ static void SaveLastTarget(const std::string &target)
 static std::string ResolveEntryFile(const std::string &id, const std::string &target)
 {
     if (!IsDir(target)) return target;
+    if (id == "advhd" && IsFile(target)) return ParentDir(target);
     if (id == "krkr") {
         if (IsFile(target + "/data.xp3")) return target + "/data.xp3";
         if (IsFile(target + "/GameData/data.xp3")) return target + "/GameData/data.xp3";
