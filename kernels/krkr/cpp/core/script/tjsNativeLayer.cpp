@@ -23,6 +23,50 @@
 #include "tjsNativeRect.h"
 
 //---------------------------------------------------------------------------
+// tTVPLayerGPUSource: external GPU content source for a Layer
+//---------------------------------------------------------------------------
+void tTVPLayerGPUSource::Attach(tTJSNI_BaseLayer* layer)
+{
+    if (layer_ == layer)
+        return;
+    Detach();
+    if (!layer)
+        return;
+    tTVPLayerGPUSource* old = layer->GetGPUSource();
+    if (old && old != this)
+        old->OnLayerDestroyed();
+    layer->SetGPUSource(this);
+    layer_ = layer;
+    texture_ = nullptr;
+    width_ = height_ = 0;
+    flipY_ = false;
+}
+
+void tTVPLayerGPUSource::Detach()
+{
+    if (layer_)
+    {
+        if (layer_->GetGPUSource() == this)
+            layer_->SetGPUSource(nullptr);
+        layer_ = nullptr;
+    }
+    texture_ = nullptr;
+    width_ = height_ = 0;
+}
+
+void tTVPLayerGPUSource::Materialize(tTJSNI_BaseLayer* layer)
+{
+    if (materialize_ && layer)
+        materialize_(materializeOpaque_, layer);
+}
+
+void tTJSNI_BaseLayer::SetGPUSource(tTVPLayerGPUSource* src)
+{
+    GpuSource = src;
+}
+//---------------------------------------------------------------------------
+
+//---------------------------------------------------------------------------
 // global flags
 //---------------------------------------------------------------------------
 bool TVPFreeUnusedLayerCache = false;
@@ -399,6 +443,7 @@ tTJSNI_BaseLayer::tTJSNI_BaseLayer()
 
     // image buffer management
     MainImage = NULL;
+    GpuSource = NULL;
     CanHaveImage = true;
     ProvinceImage = NULL;
     ImageLeft = 0;
@@ -448,6 +493,11 @@ tTJSNI_BaseLayer::tTJSNI_BaseLayer()
 //---------------------------------------------------------------------------
 tTJSNI_BaseLayer::~tTJSNI_BaseLayer()
 {
+    if (GpuSource)
+    {
+        GpuSource->OnLayerDestroyed();
+        GpuSource = nullptr;
+    }
     tTVPTempBitmapHolder::Release();
 }
 //---------------------------------------------------------------------------

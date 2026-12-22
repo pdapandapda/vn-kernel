@@ -292,6 +292,8 @@ public:
     void UploadTextureRect(void* texture, int x, int y, int width, int height,
                            const uint8_t* pixels, int pitch) override;
     void DestroyTexture(void* texture) override;
+    TVPExternalTextureDesc CreateExternalTexture(int width, int height) override;
+    void WaitExternalTextureIdle() override;
     uint8_t* LockTexture(void* texture, int& pitch) override;
     void SetMask(void* maskTarget) override;
     void SetBlend(int mode, float opacity, const float* uniformColor,
@@ -387,6 +389,10 @@ private:
     Target* FindTarget(void* handle) const;
 
     bool initialized_ = false;
+    // 外部共享纹理（dma-buf 导出，供 Live2D GL 上下文导入）
+    bool dmaBufExport_ = false;
+    PFN_vkGetMemoryFdKHR pGetMemoryFdKHR_ = nullptr;
+    PFN_vkGetImageDrmFormatModifierPropertiesEXT pGetImageDrmFormatModifierProperties_ = nullptr;
     // UMA（集显/统一内存）：host-visible 同时 device-local，采样贴图走 LINEAR 直写
     // 比 OPTIMAL+暂存拷贝少一次全帧 memcpy；独显才走 OPTIMAL+暂存环。
     bool preferLinearTextures_ = false;
@@ -758,19 +764,53 @@ bool VulkanRenderBackend::CreateDeviceAndQueues()
     addQueueInfo(graphicsFamily_);
     addQueueInfo(presentFamily_);
 
-    const char* deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    std::vector<VkExtensionProperties> availExts;
+    {
+        uint32_t extCount = 0;
+        vkEnumerateDeviceExtensionProperties(physicalDevice_, nullptr, &extCount, nullptr);
+        availExts.resize(extCount);
+        vkEnumerateDeviceExtensionProperties(physicalDevice_, nullptr, &extCount, availExts.data());
+    }
+    auto hasExt = [&availExts](const char* name) {
+        for (const auto& e : availExts)
+            if (std::strcmp(e.extensionName, name) == 0)
+                return true;
+        return false;
+    };
+    std::vector<const char*> deviceExtList;
+    deviceExtList.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    const bool hasExternalMemFd = hasExt("VK_KHR_external_memory_fd");
+    const bool hasExternalDmaBuf = hasExt("VK_EXT_external_memory_dma_buf");
+    if (hasExt("VK_KHR_external_memory"))
+        deviceExtList.push_back("VK_KHR_external_memory");
+    if (hasExternalMemFd)
+        deviceExtList.push_back("VK_KHR_external_memory_fd");
+    if (hasExternalDmaBuf)
+        deviceExtList.push_back("VK_EXT_external_memory_dma_buf");
+    if (hasExt("VK_EXT_image_drm_format_modifier"))
+        deviceExtList.push_back("VK_EXT_image_drm_format_modifier");
+    if (hasExt("VK_KHR_dedicated_allocation"))
+        deviceExtList.push_back("VK_KHR_dedicated_allocation");
+
     VkDeviceCreateInfo deviceInfo{};
     deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     deviceInfo.queueCreateInfoCount = (uint32_t)queueInfos.size();
     deviceInfo.pQueueCreateInfos = queueInfos.data();
-    deviceInfo.enabledExtensionCount = 1;
-    deviceInfo.ppEnabledExtensionNames = deviceExtensions;
+    deviceInfo.enabledExtensionCount = (uint32_t)deviceExtList.size();
+    deviceInfo.ppEnabledExtensionNames = deviceExtList.data();
 
     if (!CheckVkResult(vkCreateDevice(physicalDevice_, &deviceInfo, nullptr, &device_), "CreateDevice"))
         return false;
 
     vkGetDeviceQueue(device_, graphicsFamily_, 0, &graphicsQueue_);
     vkGetDeviceQueue(device_, presentFamily_, 0, &presentQueue_);
+
+    pGetMemoryFdKHR_ = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(device_, "vkGetMemoryFdKHR");
+    pGetImageDrmFormatModifierProperties_ =
+        (PFN_vkGetImageDrmFormatModifierPropertiesEXT)vkGetDeviceProcAddr(
+            device_, "vkGetImageDrmFormatModifierPropertiesEXT");
+    dmaBufExport_ = hasExternalMemFd && hasExternalDmaBuf && pGetMemoryFdKHR_ != nullptr &&
+                    pGetImageDrmFormatModifierProperties_ != nullptr;
     return true;
 }
 
@@ -1738,10 +1778,199 @@ VulkanRenderBackend::Texture* VulkanRenderBackend::CreateTextureInternal(int wid
     return texture;
 }
 
+TVPExternalTextureDesc VulkanRenderBackend::CreateExternalTexture(int width, int height)
+{
+    TVPExternalTextureDesc desc;
+    if (!initialized_ || !dmaBufExport_ || device_ == VK_NULL_HANDLE || width <= 0 || height <= 0)
+        return desc;
+
+    Texture* texture = new Texture();
+    texture->width = width;
+    texture->height = height;
+    texture->optimal = true;
+    texture->pitch = width * 4;
+
+    auto cleanup = [&]() -> TVPExternalTextureDesc {
+        if (device_ != VK_NULL_HANDLE && graphicsQueue_ != VK_NULL_HANDLE)
+            vkQueueWaitIdle(graphicsQueue_);
+        if (texture->set)
+            vkFreeDescriptorSets(device_, descriptorPool_, 1, &texture->set);
+        if (texture->view)
+            vkDestroyImageView(device_, texture->view, nullptr);
+        if (texture->memory)
+            vkFreeMemory(device_, texture->memory, nullptr);
+        if (texture->image)
+            vkDestroyImage(device_, texture->image, nullptr);
+        delete texture;
+        return TVPExternalTextureDesc();
+    };
+
+    VkExternalMemoryImageCreateInfo extInfo{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
+    extInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    VkImageCreateInfo imageInfo{};
+    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    imageInfo.pNext = &extInfo;
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    imageInfo.extent = {(uint32_t)width, (uint32_t)height, 1};
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!CheckVkResult(vkCreateImage(device_, &imageInfo, nullptr, &texture->image),
+                       "CreateExternalTextureImage"))
+        return cleanup();
+
+    VkMemoryRequirements memReq;
+    vkGetImageMemoryRequirements(device_, texture->image, &memReq);
+    VkPhysicalDeviceMemoryProperties memProps;
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice_, &memProps);
+    uint32_t memoryType = 0xFFFFFFFF;
+    for (uint32_t i = 0; i < memProps.memoryTypeCount; i++)
+    {
+        if ((memReq.memoryTypeBits & (1u << i)) &&
+            (memProps.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+        {
+            memoryType = i;
+            break;
+        }
+    }
+    if (memoryType == 0xFFFFFFFF)
+        return cleanup();
+
+    VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+    dedicated.image = texture->image;
+    VkExportMemoryAllocateInfo exportInfo{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
+    exportInfo.pNext = &dedicated;
+    exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    VkMemoryAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocInfo.pNext = &exportInfo;
+    allocInfo.allocationSize = memReq.size;
+    allocInfo.memoryTypeIndex = memoryType;
+    if (!CheckVkResult(vkAllocateMemory(device_, &allocInfo, nullptr, &texture->memory),
+                       "AllocateExternalTextureMemory"))
+        return cleanup();
+    if (!CheckVkResult(vkBindImageMemory(device_, texture->image, texture->memory, 0),
+                       "BindExternalTextureMemory"))
+        return cleanup();
+
+    // 一次性转换到 GENERAL（采样布局）
+    VkCommandBufferAllocateInfo cmdAlloc{};
+    cmdAlloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cmdAlloc.commandPool = commandPool_;
+    cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cmdAlloc.commandBufferCount = 1;
+    VkCommandBuffer cmd;
+    if (!CheckVkResult(vkAllocateCommandBuffers(device_, &cmdAlloc, &cmd), "AllocateExtBarrierCmd"))
+        return cleanup();
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &beginInfo);
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = texture->image;
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.layerCount = 1;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                         &barrier);
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers = &cmd;
+    vkQueueSubmit(graphicsQueue_, 1, &submitInfo, VK_NULL_HANDLE);
+    {
+        std::lock_guard<std::mutex> lk(deferredMutex_);
+        deferredCmdBuffers_.push_back(cmd);
+    }
+
+    // 视图
+    VkImageViewCreateInfo viewInfo{};
+    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    viewInfo.image = texture->image;
+    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    viewInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    viewInfo.subresourceRange.levelCount = 1;
+    viewInfo.subresourceRange.layerCount = 1;
+    if (!CheckVkResult(vkCreateImageView(device_, &viewInfo, nullptr, &texture->view),
+                       "CreateExternalTextureView"))
+        return cleanup();
+    // set0 描述符
+    VkDescriptorSetAllocateInfo descAlloc{};
+    descAlloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    descAlloc.descriptorPool = descriptorPool_;
+    descAlloc.descriptorSetCount = 1;
+    descAlloc.pSetLayouts = &textureSetLayout_;
+    if (!CheckVkResult(vkAllocateDescriptorSets(device_, &descAlloc, &texture->set),
+                       "AllocateExternalTextureSet"))
+        return cleanup();
+    VkDescriptorImageInfo imageInfoDesc{};
+    imageInfoDesc.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    imageInfoDesc.imageView = texture->view;
+    imageInfoDesc.sampler = sampler_;
+    VkWriteDescriptorSet write{};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = texture->set;
+    write.dstBinding = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &imageInfoDesc;
+    vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+    VkImageDrmFormatModifierPropertiesEXT modProps{
+        VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT};
+    if (!CheckVkResult(pGetImageDrmFormatModifierProperties_(device_, texture->image, &modProps),
+                       "GetImageDrmFormatModifierProperties"))
+        return cleanup();
+    VkImageSubresource subres{};
+    subres.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    subres.mipLevel = 0;
+    subres.arrayLayer = 0;
+    VkSubresourceLayout layout{};
+    vkGetImageSubresourceLayout(device_, texture->image, &subres, &layout);
+    VkMemoryGetFdInfoKHR fdInfo{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+    fdInfo.memory = texture->memory;
+    fdInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    int fd = -1;
+    if (!CheckVkResult(pGetMemoryFdKHR_(device_, &fdInfo, &fd), "GetMemoryFd") || fd < 0)
+        return cleanup();
+    textures_.push_back(texture);
+    textureIndex_.insert(texture);
+    desc.texture = texture;
+    desc.fd = fd;
+    desc.fourcc = 0x34324241u; // DRM_FORMAT_ABGR8888 (RGBA byte order on little endian)
+    desc.modifier = modProps.drmFormatModifier;
+    desc.stride = (uint32_t)layout.rowPitch;
+    desc.offset = (uint32_t)layout.offset;
+    desc.width = width;
+    desc.height = height;
+    return desc;
+}
+
+void VulkanRenderBackend::WaitExternalTextureIdle()
+{
+    if (!initialized_ || device_ == VK_NULL_HANDLE || graphicsQueue_ == VK_NULL_HANDLE)
+        return;
+    WaitMeshIdle();
+    vkQueueWaitIdle(graphicsQueue_);
+}
+
 void VulkanRenderBackend::UpdateTextureInternal(Texture* texture, const uint8_t* pixels, int width, int height, int pitch)
 {
     EnqueueTextureUpload(texture, 0, 0, width, height, pixels, pitch);
 }
+
 
 void VulkanRenderBackend::RetireCurrentUploadRegion()
 {
