@@ -1044,6 +1044,9 @@ void EmotePlayer::draw(iTJSDispatch2* objthis)
                 gpuSource.Attach(ths);
                 gpuSource.SetFlipY(false);
                 gpuSource.SetTexture(targetTex, (int)_width, (int)_height);
+                // 保留图层刷新通知（不写 CPU 像素），与原回读路径副作用一致
+                ths->SetImageModified(true);
+                ths->Update();
             }
             else
             {

@@ -175,6 +175,13 @@ public:
     }
     // 外部 API 即将写入共享纹理前调用：确保此前对共享纹理的 GPU 读取已完成。
     virtual void WaitExternalTextureIdle() {}
+    // 外部 API 写入共享纹理后提交同步 fd（Linux sync_file）；后端应在后续采样
+    // 该纹理的队列提交前等待。返回 true 表示后端已接管 fd（调用方不再关闭）。
+    virtual bool QueueExternalTextureSyncFd(int fd)
+    {
+        (void)fd;
+        return false;
+    }
 
     // 读取贴图像素（SW=CPU 缓冲零拷贝；GPU 后端回读后返回同一格式）。
     // 约定：RGBA 字节序、自上而下行序，返回值在下次上传/回读前有效；nullptr 表示不支持。

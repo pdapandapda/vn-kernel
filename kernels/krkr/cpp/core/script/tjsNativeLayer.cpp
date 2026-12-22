@@ -64,6 +64,35 @@ void tTJSNI_BaseLayer::SetGPUSource(tTVPLayerGPUSource* src)
 {
     GpuSource = src;
 }
+tTJSNI_BaseLayer* tTJSNI_BaseLayer::FindVisibleAliasLayer()
+{
+    if (!MainImage)
+        return nullptr;
+    if (Visible && Opacity != 0)
+        return this;
+    iTVPTexture2D* tex = MainImage->GetTexture();
+    if (!tex)
+        return nullptr;
+    tTJSNI_BaseLayer* root = this;
+    while (root->Parent)
+        root = root->Parent;
+    tTJSNI_BaseLayer* found = nullptr;
+    auto dfs = [&](auto&& self, tTJSNI_BaseLayer* n) -> void {
+        if (!n || found)
+            return;
+        if (n != this && n->Visible && n->Opacity != 0 && n->MainImage &&
+            n->MainImage->GetTexture() == tex)
+        {
+            found = n;
+            return;
+        }
+        const tjs_int cnt = n->Children.GetCount();
+        for (tjs_int i = 0; i < cnt && !found; ++i)
+            self(self, n->Children[i]);
+    };
+    dfs(dfs, root);
+    return found;
+}
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
@@ -9044,6 +9073,7 @@ TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ affineCopy)
 
     if (numparams >= 14 && param[13]->Type() != tvtVoid)
         clear = 0 != (tjs_int)*param[13];
+
 
     if (param[5]->operator bool())
     {

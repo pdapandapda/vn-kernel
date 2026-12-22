@@ -17,7 +17,6 @@
 #include <mutex>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -1290,14 +1289,55 @@ static bool Live2DTryPresentGPU(unsigned int fbo, unsigned int tex, int w, int h
     }
     if (lw != w || lh != h)
         return false;
-    glFinish();
+    bool syncQueued = false;
+    {
+        PFNEGLCREATESYNCKHRPROC pCreateSync =
+            (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
+        PFNEGLDUPNATIVEFENCEFDANDROIDPROC pDupFd =
+            (PFNEGLDUPNATIVEFENCEFDANDROIDPROC)eglGetProcAddress("eglDupNativeFenceFDANDROID");
+        PFNEGLDESTROYSYNCKHRPROC pDestroySync =
+            (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
+        if (pCreateSync && pDupFd && pDestroySync)
+        {
+            EGLDisplay dpy = Live2DGL::GetEglDisplay();
+            EGLSyncKHR sync = pCreateSync(dpy, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
+            if (sync != EGL_NO_SYNC_KHR)
+            {
+                int fenceFd = pDupFd(dpy, sync);
+                pDestroySync(dpy, sync);
+                if (fenceFd >= 0)
+                {
+                    krkrsdl3::iTVPRenderBackend* be = krkrsdl3::TVPGetRenderBackend();
+                    if (be)
+                    {
+                        krkrsdl3::tTVPCompositorLock lock;
+                        syncQueued = be->QueueExternalTextureSyncFd(fenceFd);
+                    }
+                    if (!syncQueued)
+                        close(fenceFd);
+                }
+            }
+        }
+    }
+    if (!syncQueued)
+        glFinish();
     g_live2dLastFBO = fbo;
     g_live2dLastW = w;
     g_live2dLastH = h;
+    // KAG 的 GLES 仿射层通常把 Live2D 写入隐藏的工作图层，再由其可见父层
+    // 合成到屏幕；若父层尺寸与帧缓冲一致，直接让父层采样外部 GPU 纹理。
+    tTJSNI_BaseLayer* bindLayer = layer->FindVisibleAliasLayer();
+    if (!bindLayer)
+        bindLayer = layer;
     g_live2dLayerSource.SetMaterialize(&Live2DMaterializeCb, nullptr);
-    g_live2dLayerSource.Attach(layer);
+    g_live2dLayerSource.Attach(bindLayer);
     g_live2dLayerSource.SetFlipY(true);
     g_live2dLayerSource.SetTexture(g_extFBOBackendTex, w, h);
+    // 保持与原回读路径一致的图层刷新通知：不写 CPU 像素，但仍需触发
+    // 图层的脏区域/重绘通知，驱动场景的 onPaint/drawAffine 与窗口刷新
+    layer->SetImageModified(true);
+    tTVPRect rc(0, 0, w, h);
+    layer->Update(rc);
     return true;
 }
 

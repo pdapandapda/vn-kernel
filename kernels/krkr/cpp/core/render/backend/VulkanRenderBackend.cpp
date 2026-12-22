@@ -294,6 +294,7 @@ public:
     void DestroyTexture(void* texture) override;
     TVPExternalTextureDesc CreateExternalTexture(int width, int height) override;
     void WaitExternalTextureIdle() override;
+    bool QueueExternalTextureSyncFd(int fd) override;
     uint8_t* LockTexture(void* texture, int& pitch) override;
     void SetMask(void* maskTarget) override;
     void SetBlend(int mode, float opacity, const float* uniformColor,
@@ -393,6 +394,9 @@ private:
     bool dmaBufExport_ = false;
     PFN_vkGetMemoryFdKHR pGetMemoryFdKHR_ = nullptr;
     PFN_vkGetImageDrmFormatModifierPropertiesEXT pGetImageDrmFormatModifierProperties_ = nullptr;
+    PFN_vkImportSemaphoreFdKHR pImportSemaphoreFd_ = nullptr;
+    VkSemaphore externalWaitSem_ = VK_NULL_HANDLE;
+    bool externalWaitPending_ = false;
     // UMA（集显/统一内存）：host-visible 同时 device-local，采样贴图走 LINEAR 直写
     // 比 OPTIMAL+暂存拷贝少一次全帧 memcpy；独显才走 OPTIMAL+暂存环。
     bool preferLinearTextures_ = false;
@@ -791,6 +795,11 @@ bool VulkanRenderBackend::CreateDeviceAndQueues()
         deviceExtList.push_back("VK_EXT_image_drm_format_modifier");
     if (hasExt("VK_KHR_dedicated_allocation"))
         deviceExtList.push_back("VK_KHR_dedicated_allocation");
+    const bool hasExternalSemFd = hasExt("VK_KHR_external_semaphore_fd");
+    if (hasExt("VK_KHR_external_semaphore"))
+        deviceExtList.push_back("VK_KHR_external_semaphore");
+    if (hasExternalSemFd)
+        deviceExtList.push_back("VK_KHR_external_semaphore_fd");
 
     VkDeviceCreateInfo deviceInfo{};
     deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -811,6 +820,9 @@ bool VulkanRenderBackend::CreateDeviceAndQueues()
             device_, "vkGetImageDrmFormatModifierPropertiesEXT");
     dmaBufExport_ = hasExternalMemFd && hasExternalDmaBuf && pGetMemoryFdKHR_ != nullptr &&
                     pGetImageDrmFormatModifierProperties_ != nullptr;
+    if (hasExternalSemFd)
+        pImportSemaphoreFd_ =
+            (PFN_vkImportSemaphoreFdKHR)vkGetDeviceProcAddr(device_, "vkImportSemaphoreFdKHR");
     return true;
 }
 
@@ -1819,7 +1831,7 @@ TVPExternalTextureDesc VulkanRenderBackend::CreateExternalTexture(int width, int
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
     imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
     imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    imageInfo.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
     if (!CheckVkResult(vkCreateImage(device_, &imageInfo, nullptr, &texture->image),
                        "CreateExternalTextureImage"))
         return cleanup();
@@ -1857,43 +1869,6 @@ TVPExternalTextureDesc VulkanRenderBackend::CreateExternalTexture(int width, int
     if (!CheckVkResult(vkBindImageMemory(device_, texture->image, texture->memory, 0),
                        "BindExternalTextureMemory"))
         return cleanup();
-
-    // 一次性转换到 GENERAL（采样布局）
-    VkCommandBufferAllocateInfo cmdAlloc{};
-    cmdAlloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    cmdAlloc.commandPool = commandPool_;
-    cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cmdAlloc.commandBufferCount = 1;
-    VkCommandBuffer cmd;
-    if (!CheckVkResult(vkAllocateCommandBuffers(device_, &cmdAlloc, &cmd), "AllocateExtBarrierCmd"))
-        return cleanup();
-    VkCommandBufferBeginInfo beginInfo{};
-    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &beginInfo);
-    VkImageMemoryBarrier barrier{};
-    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = texture->image;
-    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    barrier.subresourceRange.levelCount = 1;
-    barrier.subresourceRange.layerCount = 1;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                         &barrier);
-    vkEndCommandBuffer(cmd);
-    VkSubmitInfo submitInfo{};
-    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &cmd;
-    vkQueueSubmit(graphicsQueue_, 1, &submitInfo, VK_NULL_HANDLE);
-    {
-        std::lock_guard<std::mutex> lk(deferredMutex_);
-        deferredCmdBuffers_.push_back(cmd);
-    }
 
     // 视图
     VkImageViewCreateInfo viewInfo{};
@@ -1964,6 +1939,31 @@ void VulkanRenderBackend::WaitExternalTextureIdle()
         return;
     WaitMeshIdle();
     vkQueueWaitIdle(graphicsQueue_);
+}
+
+bool VulkanRenderBackend::QueueExternalTextureSyncFd(int fd)
+{
+    if (!initialized_ || !pImportSemaphoreFd_ || device_ == VK_NULL_HANDLE || fd < 0)
+        return false;
+    if (!externalWaitSem_)
+    {
+        VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        if (vkCreateSemaphore(device_, &si, nullptr, &externalWaitSem_) != VK_SUCCESS)
+        {
+            externalWaitSem_ = VK_NULL_HANDLE;
+            return false;
+        }
+    }
+    if (externalWaitPending_)
+        return false;
+    VkImportSemaphoreFdInfoKHR imp{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR};
+    imp.semaphore = externalWaitSem_;
+    imp.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+    imp.fd = fd;
+    if (pImportSemaphoreFd_(device_, &imp) != VK_SUCCESS)
+        return false;
+    externalWaitPending_ = true;
+    return true;
 }
 
 void VulkanRenderBackend::UpdateTextureInternal(Texture* texture, const uint8_t* pixels, int width, int height, int pitch)
@@ -3212,10 +3212,18 @@ bool VulkanRenderBackend::FlushMeshCommands(bool wait, VkSemaphore signal)
     if (CheckVkResult(vkEndCommandBuffer(meshCommandBuffer_), "EndMeshCommandBuffer"))
     {
         vkResetFences(device_, 1, &meshFence_);
+        VkPipelineStageFlags extWaitStage =
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
         VkSubmitInfo meshSubmit{};
         meshSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         meshSubmit.commandBufferCount = 1;
         meshSubmit.pCommandBuffers = &meshCommandBuffer_;
+        if (externalWaitPending_ && externalWaitSem_ != VK_NULL_HANDLE)
+        {
+            meshSubmit.waitSemaphoreCount = 1;
+            meshSubmit.pWaitSemaphores = &externalWaitSem_;
+            meshSubmit.pWaitDstStageMask = &extWaitStage;
+        }
         if (signal)
         {
             meshSubmit.signalSemaphoreCount = 1;
@@ -3224,6 +3232,7 @@ bool VulkanRenderBackend::FlushMeshCommands(bool wait, VkSemaphore signal)
         if (CheckVkResult(vkQueueSubmit(graphicsQueue_, 1, &meshSubmit, meshFence_), "SubmitMeshCommandBuffer"))
         {
             submitted = true;
+            externalWaitPending_ = false;
             meshInFlight_ = true;
             meshSlots_[meshSlot_].inFlight = true;
             if (wait)
@@ -4336,6 +4345,11 @@ void VulkanRenderBackend::Shutdown()
             vkDestroyFence(device_, frameFence_, nullptr);
         if (imageReady_)
             vkDestroySemaphore(device_, imageReady_, nullptr);
+        if (externalWaitSem_)
+        {
+            vkDestroySemaphore(device_, externalWaitSem_, nullptr);
+            externalWaitSem_ = VK_NULL_HANDLE;
+        }
         if (renderFinished_)
             vkDestroySemaphore(device_, renderFinished_, nullptr);
         if (sampler_)

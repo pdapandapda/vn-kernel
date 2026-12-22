@@ -466,6 +466,9 @@ public:
 public:
     void SetGPUSource(tTVPLayerGPUSource* src);
     tTVPLayerGPUSource* GetGPUSource() const { return GpuSource; }
+    // 查找共享本层图像纹理的可见别名图层（KAG 常把 GLES 输出写入隐藏工作层，
+    // 再由共享同一纹理的可见层展示）；找不到返回 nullptr
+    tTJSNI_BaseLayer* FindVisibleAliasLayer();
 
 protected:
     bool CanHaveImage; // whether the layer can have image
