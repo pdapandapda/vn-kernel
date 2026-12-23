@@ -47,6 +47,7 @@ ROMFS="$BUILD/romfs"
 "$DEVKITPRO/tools/bin/nacptool" --create "artemis (Switch)" "pdapanda" "0.1.0" "$NACP" --titleid=0100A11C5EEE0006 >/dev/null
 mkdir -p "$ROMFS"
 cp -f "$ROOT/kernels/krkr/Res/DroidSansFallback.ttf" "$ROMFS/"
+cp -f "$ROOT/kernels/krkr/Res/default.cur" "$ROMFS/"
 "$DEVKITPRO/tools/bin/elf2nro" "$BUILD/artemis.elf" "$OUT/artemis.nro" \
     --nacp="$NACP" --icon="$ROOT/kernels/krkr/icon_nx.jpg" --romfsdir="$ROMFS"
 echo "[artemis-switch] built: $OUT/artemis.nro"

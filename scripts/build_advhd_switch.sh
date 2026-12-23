@@ -43,6 +43,7 @@ ROMFS="$BUILD/romfs"
 "$DEVKITPRO/tools/bin/nacptool" --create "advhd (Switch)" "pdapanda" "0.1.0" "$NACP" --titleid=0100A11C5EEE0003 >/dev/null
 mkdir -p "$ROMFS"
 cp -f "$ROOT/kernels/krkr/Res/DroidSansFallback.ttf" "$ROMFS/"
+cp -f "$ROOT/kernels/krkr/Res/default.cur" "$ROMFS/"
 "$DEVKITPRO/tools/bin/elf2nro" "$BUILD/advhd.elf" "$OUT/advhd.nro" \
     --nacp="$NACP" --icon="$ROOT/kernels/krkr/icon_nx.jpg" --romfsdir="$ROMFS"
 echo "[advhd-switch] built: $OUT/advhd.nro"

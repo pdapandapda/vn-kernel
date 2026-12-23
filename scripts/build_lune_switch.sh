@@ -36,6 +36,7 @@ ROMFS="$BUILD/romfs"
 "$DEVKITPRO/tools/bin/nacptool" --create "lune (Switch)" "pdapanda" "0.1.0" "$NACP" --titleid=0100A11C5EEE0002 >/dev/null
 mkdir -p "$ROMFS"
 cp -f "$ROOT/kernels/krkr/Res/DroidSansFallback.ttf" "$ROMFS/"
+cp -f "$ROOT/kernels/krkr/Res/default.cur" "$ROMFS/"
 "$DEVKITPRO/tools/bin/elf2nro" "$BUILD/lune.elf" "$OUT/lune.nro" \
     --nacp="$NACP" --icon="$ROOT/kernels/krkr/icon_nx.jpg" --romfsdir="$ROMFS"
 echo "[lune-switch] built: $OUT/lune.nro"
