@@ -513,6 +513,14 @@ static void anim_set(const uint8_t *raw, uint32_t n) {
     if (lid < 0) lid = 0;
     if (lid >= 10) lid %= 10;
     uint64_t t = mono_ms();
+    /* 0x6e 与 0xcb 共用同一组图层槽位：0x6e 覆写该槽位时，必须把该槽位上
+       由 0xcb 设置的静态立绘一起移除，否则旧静态立绘 + 新增动画立绘会叠在
+       一起（例如 00_01[41] 的 fm_C04a 上移动画会留下原位静态立绘残影）。 */
+    if (g_char_n > 0) {
+        int base_idx = (g_char_n == 2) ? 1 : 0;
+        int ci = lid - base_idx;
+        if (ci >= 0 && ci < g_char_n) g_chars[ci].name[0] = 0;
+    }
     AnimObj *a = &g_anims[lid];
     memset(a, 0, sizeof(*a));
     a->used = 1;
