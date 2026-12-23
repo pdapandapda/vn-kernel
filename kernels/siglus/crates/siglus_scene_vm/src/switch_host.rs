@@ -357,6 +357,16 @@ pub unsafe extern "C" fn siglus_switch_engine_touch(
     }
 }
 
+/// Persist pending state without dropping the host/renderer (used on the
+/// clean Horizon exit path before handing control back to the frontend).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn siglus_switch_engine_flush(host: *mut SwitchHost) {
+    if let Some(host) = unsafe { host.as_mut() } {
+        let last = host.global_fingerprint;
+        host.global_fingerprint = host.host.persist_global_if_changed(Some(last));
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn siglus_switch_engine_destroy(host: *mut SwitchHost) {
     if !host.is_null() {

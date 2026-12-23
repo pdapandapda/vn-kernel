@@ -36,6 +36,21 @@ sdmc:/switch/vnrun/kernels/<id>.nro
 `sdmc:/switch/<id>.nro`、`sdmc:/switch/<id>_switch.nro`，以及 krkr/siglus 的旧路径
 （`sdmc:/switch/krkrsdl3.nro`、`sdmc:/switch/siglus_rs/siglus_switch.nro`）。
 
+## 退出行为
+
+内核 NRO 正常退出（游戏内退出、HOME 关闭、窗口关闭）时会：
+
+1. 保存必要的状态（lune `sysdata_save()`、artemis `PersistSystemState()`、
+   siglus `siglus_switch_engine_flush()` 全局存档）；
+2. 通过 `envSetNextLoad()` 把下一个 NRO 指回 `vnrun_switch.nro`
+   （优先内核同目录 `../vnrun_switch.nro`，其次 `sdmc:/switch/vnrun/`；
+   debug 内核优先 `vnrun-debug.nro`）；
+3. 调用 `_exit(0)`，由 libnx 的 `__libnx_exit` 执行 `userAppExit`
+   （`socketExit` + `romfsExit`）和 loader 返回钩子。
+
+这样会跳过 SDL/GL/音频/Rust 对象的析构清理（Horizon 上这些析构在 applet
+退出阶段容易崩溃，表现为“软件发生错误退出”），由系统回收资源，并回到 vnrun 前端。
+
 ## 构建依赖
 
 1. devkitPro：`switch-dev`（devkitA64 + libnx + switch-cmake + switch-tools）。

@@ -2,12 +2,78 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <switch.h>
 #include <switch/nvidia/address_space.h>
 #include <switch/nvidia/map.h>
 
 #include "gpu.h"
+
+static int g_vn_romfs_mounted = 0;
+
+void userAppExit(void) {
+    if (g_vn_romfs_mounted) {
+        romfsExit();
+        g_vn_romfs_mounted = 0;
+    }
+}
+
+/* Return to the vnrun frontend after the game exits: hbmenu's loader chain-
+   loads whatever envSetNextLoad() names once the current NRO ends. */
+static int vn_file_is_regular(const char *p) {
+    struct stat st;
+    return p && p[0] && stat(p, &st) == 0 && S_ISREG(st.st_mode);
+}
+static void vn_switch_return_to_frontend(const char *self_path) {
+    if (!envHasNextLoad()) return;
+    char dir[640];
+    dir[0] = 0;
+    if (self_path && self_path[0]) {
+        const char *slash = strrchr(self_path, '/');
+        if (slash) {
+            size_t n = (size_t)(slash - self_path);
+            if (n >= sizeof(dir)) n = sizeof(dir) - 1;
+            memcpy(dir, self_path, n);
+            dir[n] = 0;
+        }
+    }
+    int want_debug = 0;
+    if (self_path) {
+        const char *b = strrchr(self_path, '/');
+        b = b ? b + 1 : self_path;
+        if (strstr(b, "debug")) want_debug = 1;
+    }
+    static const char *const names[4] = {
+        "vnrun_switch.nro", "vnrun-debug.nro",
+        "vnrun_switch-debug.nro", "vnrun.nro"
+    };
+    char cand[800];
+    char updir[720];
+    char front[800];
+    front[0] = 0;
+    updir[0] = 0;
+    if (dir[0]) snprintf(updir, sizeof(updir), "%s/..", dir);
+    for (int pass = 0; pass < 3 && !front[0]; ++pass) {
+        const char *d = pass == 0 ? dir : (pass == 1 ? updir : "sdmc:/switch/vnrun");
+        if (pass == 2) d = "sdmc:/switch/vnrun";
+        if (!d || !d[0]) continue;
+        for (int i = 0; i < 4; ++i) {
+            int idx = i;
+            if (want_debug && i < 2) idx = 1 - i; /* prefer debug frontend for a debug kernel */
+            snprintf(cand, sizeof(cand), "%s/%s", d, names[idx]);
+            if (vn_file_is_regular(cand)) { snprintf(front, sizeof(front), "%s", cand); break; }
+        }
+    }
+    if (!front[0]) {
+        const char *fb = "sdmc:/switch/vnrun/vnrun_switch.nro";
+        if (vn_file_is_regular(fb)) snprintf(front, sizeof(front), "%s", fb);
+    }
+    if (!front[0]) return;
+    char args[900];
+    snprintf(args, sizeof(args), "\"%s\"", front);
+    envSetNextLoad(front, args);
+}
 
 // libnx's default heap takes all the memory the process may use: the Rust
 // VM, the decoded images and the movie frames, and deko3d's memory blocks,
@@ -65,6 +131,7 @@ extern void siglus_switch_engine_gamepad(void* host, uint8_t button, bool down);
 extern void siglus_switch_engine_move_pointer(void* host, int32_t x, int32_t y, double seconds);
 extern void siglus_switch_engine_touch(void* host, int32_t phase, double x, double y);
 extern void siglus_switch_engine_destroy(void* host);
+extern void siglus_switch_engine_flush(void* host);
 extern void siglus_switch_audio_render_i16(int16_t* dst, size_t frames);
 
 /* A packaged game is self-contained: prefer its RomFS payload.  Keeping the
@@ -289,6 +356,7 @@ int main(int argc, char** argv) {
      * fsdevMountSdmc() before main. Mount the NRO payload only after that
      * startup path has completed, and never hide a mount failure. */
     Result rc = romfsMountSelf("romfs");
+    if (R_SUCCEEDED(rc)) g_vn_romfs_mounted = 1;
     log_startup_result("romfsMountSelf", rc);
     if (R_FAILED(rc)) {
         char message[160];
@@ -388,11 +456,19 @@ int main(int argc, char** argv) {
         }
     }
 
-    siglus_switch_engine_destroy(engine);
-
-    exit_audio();
-    siglus_gpu_exit();
-    if (player_error[0]) show_player_error(player_error);
-    romfsExit();
-    return player_error[0] ? 1 : 0;
+    if (player_error[0]) {
+        /* Real engine error: keep the existing diagnostics path. */
+        siglus_switch_engine_destroy(engine);
+        exit_audio();
+        siglus_gpu_exit();
+        show_player_error(player_error);
+        if (g_vn_romfs_mounted) { romfsExit(); g_vn_romfs_mounted = 0; }
+        return 1;
+    }
+    /* Normal game exit: persist the global save, return to vnrun and exit
+       through libnx without tearing down deko3d/audren/Rust objects (the OS
+       reclaims them; teardown at applet exit was crashing). */
+    siglus_switch_engine_flush(engine);
+    vn_switch_return_to_frontend(argc > 0 ? argv[0] : NULL);
+    _exit(0);
 }

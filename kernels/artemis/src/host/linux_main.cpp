@@ -25,6 +25,9 @@
 #include "script/iet_interpreter.h"
 #include "script/lua_engine.h"
 #include "util/snapshot_image.h"
+#include <cstdio>
+#include <cstring>
+#include <sys/stat.h>
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -32,14 +35,76 @@
 #ifdef __SWITCH__
 #include <switch.h>
 // libnx 入口钩子：nxlink -s 日志重定向 + NRO romfs 挂载。
+static int g_vn_romfs_ok = 0;
 extern "C" void userAppInit(void)
 {
     socketInitializeDefault();
     nxlinkStdio();
     hidInitializeTouchScreen();
-    romfsInit();
+    g_vn_romfs_ok = R_SUCCEEDED(romfsInit()) ? 1 : 0;
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
+}
+extern "C" void userAppExit(void)
+{
+    socketExit();
+    if (g_vn_romfs_ok) { romfsExit(); g_vn_romfs_ok = 0; }
+}
+
+/* Return to the vnrun frontend after the game exits: hbmenu's loader chain-
+   loads whatever envSetNextLoad() names once the current NRO ends. */
+static int vn_file_is_regular(const char *p) {
+    struct stat st;
+    return p && p[0] && stat(p, &st) == 0 && S_ISREG(st.st_mode);
+}
+static void vn_switch_return_to_frontend(const char *self_path) {
+    if (!envHasNextLoad()) return;
+    char dir[640];
+    dir[0] = 0;
+    if (self_path && self_path[0]) {
+        const char *slash = strrchr(self_path, '/');
+        if (slash) {
+            size_t n = (size_t)(slash - self_path);
+            if (n >= sizeof(dir)) n = sizeof(dir) - 1;
+            memcpy(dir, self_path, n);
+            dir[n] = 0;
+        }
+    }
+    int want_debug = 0;
+    if (self_path) {
+        const char *b = strrchr(self_path, '/');
+        b = b ? b + 1 : self_path;
+        if (strstr(b, "debug")) want_debug = 1;
+    }
+    static const char *const names[4] = {
+        "vnrun_switch.nro", "vnrun-debug.nro",
+        "vnrun_switch-debug.nro", "vnrun.nro"
+    };
+    char cand[800];
+    char updir[720];
+    char front[800];
+    front[0] = 0;
+    updir[0] = 0;
+    if (dir[0]) snprintf(updir, sizeof(updir), "%s/..", dir);
+    for (int pass = 0; pass < 3 && !front[0]; ++pass) {
+        const char *d = pass == 0 ? dir : (pass == 1 ? updir : "sdmc:/switch/vnrun");
+        if (pass == 2) d = "sdmc:/switch/vnrun";
+        if (!d || !d[0]) continue;
+        for (int i = 0; i < 4; ++i) {
+            int idx = i;
+            if (want_debug && i < 2) idx = 1 - i; /* prefer debug frontend for a debug kernel */
+            snprintf(cand, sizeof(cand), "%s/%s", d, names[idx]);
+            if (vn_file_is_regular(cand)) { snprintf(front, sizeof(front), "%s", cand); break; }
+        }
+    }
+    if (!front[0]) {
+        const char *fb = "sdmc:/switch/vnrun/vnrun_switch.nro";
+        if (vn_file_is_regular(fb)) snprintf(front, sizeof(front), "%s", fb);
+    }
+    if (!front[0]) return;
+    char args[900];
+    snprintf(args, sizeof(args), "\"%s\"", front);
+    envSetNextLoad(front, args);
 }
 #endif
 
@@ -922,6 +987,12 @@ int main(int argc, char **argv) {
         engine->ctx->lua().PersistSystemState();
     engine->FinishAcceptance("linux host");
     const int exit_code = engine->exit_code;
+#ifdef __SWITCH__
+    /* Return to vnrun and exit through libnx; skip GL/SDL/audio teardown
+       destructors whose order is fragile once the applet is shutting down. */
+    vn_switch_return_to_frontend(argc > 0 ? argv[0] : nullptr);
+    _exit(0);
+#endif
     g_engine = nullptr;
     engine.reset();  // shutdown compositor GL while the context is current
     glfwDestroyWindow(window);
