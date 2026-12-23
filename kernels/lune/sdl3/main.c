@@ -23,8 +23,43 @@
 /* libnx 的 Event 与主程序的 Event 结构重名：包含 libnx 时临时改名。 */
 #define Event LibnxEvent
 #include <switch.h>
+#include <switch/runtime/env.h>
+#include <switch/runtime/devices/fs_dev.h>
+#include <switch/services/fs.h>
+#include <switch/services/time.h>
+#include <switch/services/hid.h>
+#include <switch/services/applet.h>
+#include <switch/services/sm.h>
+#include <switch/runtime/nxlink.h>
 #undef Event
 static int g_vn_romfs_ok = 0;
+
+/* Diagnostic override of libnx's weak __appExit: perform the same teardown
+   steps with a log line after each one so we can see exactly which step
+   (fsExit / timeExit / hidExit / appletExit / smExit / loader return) fails
+   on hardware.  socketExit is moved to the very end so nxlink stderr stays
+   connected for the whole trace. */
+void __appExit(void)
+{
+    lune_logf("[exit] __appExit begin\n");
+    if (g_vn_romfs_ok) { romfsExit(); g_vn_romfs_ok = 0; }
+    lune_logf("[exit] romfsExit ok\n");
+    fsdevUnmountAll();
+    lune_logf("[exit] fsdevUnmountAll ok\n");
+    fsExit();
+    lune_logf("[exit] fsExit ok\n");
+    timeExit();
+    lune_logf("[exit] timeExit ok\n");
+    hidExit();
+    lune_logf("[exit] hidExit ok\n");
+    appletExit();
+    lune_logf("[exit] appletExit ok\n");
+    smExit();
+    lune_logf("[exit] smExit ok\n");
+    lune_logf("[exit] socketExit + jump to loader ret %p\n",
+              (void *)envGetExitFuncPtr());
+    socketExit();
+}
 void userAppInit(void)
 {
     socketInitializeDefault();
@@ -35,6 +70,7 @@ void userAppInit(void)
 }
 void userAppExit(void)
 {
+    lune_logf("[nx] exit: userAppExit\n");
     socketExit();
     if (g_vn_romfs_ok) { romfsExit(); g_vn_romfs_ok = 0; }
 }
@@ -45,8 +81,29 @@ static int vn_file_is_regular(const char *p) {
     struct stat st;
     return p && p[0] && stat(p, &st) == 0 && S_ISREG(st.st_mode);
 }
+static void vn_parent_dir(const char *dir, char *out, size_t outsz) {
+    out[0] = 0;
+    if (!dir || !dir[0] || outsz == 0) return;
+    size_t dl = strlen(dir);
+    const char *ks = "/kernels";
+    size_t kl = strlen(ks);
+    if (dl > kl && strcmp(dir + dl - kl, ks) == 0) {
+        size_t n = dl - kl;
+        if (n >= outsz) n = outsz - 1;
+        memcpy(out, dir, n); out[n] = 0;
+        return;
+    }
+    const char *s2 = strrchr(dir, '/');
+    if (s2 && s2 != dir) {
+        size_t n = (size_t)(s2 - dir);
+        if (n >= outsz) n = outsz - 1;
+        memcpy(out, dir, n); out[n] = 0;
+    }
+}
 static void vn_switch_return_to_frontend(const char *self_path) {
-    if (!envHasNextLoad()) return;
+    int has_next = envHasNextLoad() ? 1 : 0;
+    lune_logf("[nx] exit: argv0=%s hasNextLoad=%d\n", self_path ? self_path : "(null)", has_next);
+    if (!has_next) return;
     char dir[640];
     dir[0] = 0;
     if (self_path && self_path[0]) {
@@ -58,6 +115,8 @@ static void vn_switch_return_to_frontend(const char *self_path) {
             dir[n] = 0;
         }
     }
+    char parent[640];
+    vn_parent_dir(dir, parent, sizeof(parent));
     int want_debug = 0;
     if (self_path) {
         const char *b = strrchr(self_path, '/');
@@ -68,33 +127,32 @@ static void vn_switch_return_to_frontend(const char *self_path) {
         "vnrun.nro", "vnrun-debug.nro",
         "vnrun_switch.nro", "vnrun_switch-debug.nro"
     };
-    /* debug kernels prefer the debug frontend, normal kernels prefer vnrun.nro */
     static const int order_norm[4] = { 0, 1, 2, 3 };
     static const int order_dbg[4] = { 1, 0, 3, 2 };
     const int *ord = want_debug ? order_dbg : order_norm;
+    const char *dirs[4] = { dir, parent, "sdmc:/switch/vnrun", "sdmc:/switch" };
     char cand[800];
-    char updir[720];
     char front[800];
     front[0] = 0;
-    updir[0] = 0;
-    if (dir[0]) snprintf(updir, sizeof(updir), "%s/..", dir);
-    for (int pass = 0; pass < 3 && !front[0]; ++pass) {
-        const char *d = pass == 0 ? dir : (pass == 1 ? updir : "sdmc:/switch/vnrun");
-        if (pass == 2) d = "sdmc:/switch/vnrun";
-        if (!d || !d[0]) continue;
+    for (int d = 0; d < 4 && !front[0]; ++d) {
+        if (!dirs[d] || !dirs[d][0]) continue;
         for (int i = 0; i < 4 && !front[0]; ++i) {
-            snprintf(cand, sizeof(cand), "%s/%s", d, names[ord[i]]);
-            if (vn_file_is_regular(cand)) { snprintf(front, sizeof(front), "%s", cand); break; }
+            snprintf(cand, sizeof(cand), "%s/%s", dirs[d], names[ord[i]]);
+            if (vn_file_is_regular(cand)) {
+                snprintf(front, sizeof(front), "%s", cand);
+                lune_logf("[nx] exit: candidate ok %s\n", cand);
+                break;
+            }
         }
     }
     if (!front[0]) {
-        const char *fb = "sdmc:/switch/vnrun/vnrun.nro";
-        if (vn_file_is_regular(fb)) snprintf(front, sizeof(front), "%s", fb);
+        lune_logf("[nx] exit: frontend NRO not found (dir=%s parent=%s)\n", dir, parent);
+        return;
     }
-    if (!front[0]) return;
     char args[900];
     snprintf(args, sizeof(args), "\"%s\"", front);
-    envSetNextLoad(front, args);
+    Result rc = envSetNextLoad(front, args);
+    lune_logf("[nx] exit: envSetNextLoad(%s) rc=0x%08x\n", front, (unsigned)rc);
 }
 #endif
 
@@ -7661,7 +7719,9 @@ int main(int argc, char **argv) {
        (_exit still runs __appExit/userAppExit and the loader return hook).
        Skipping SDL/GPU/audio teardown avoids crash-prone destructors at end
        of applet lifetime; the OS reclaims those resources on process exit. */
+    lune_logf("[nx] exit: loop finished, returning to frontend\n");
     vn_switch_return_to_frontend(argc > 0 ? argv[0] : NULL);
+    lune_logf("[nx] exit: calling _exit(0)\n");
     _exit(0);
 #endif
     audio_shutdown();
