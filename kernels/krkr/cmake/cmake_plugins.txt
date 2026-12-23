@@ -172,6 +172,7 @@ if(LINUX OR NINTENDO_SWITCH)
         ${KRKRSDL_CUBISM_PATH}/Framework/Physics/*.cpp
         ${KRKRSDL_CUBISM_PATH}/Framework/Rendering/*.cpp
         ${KRKRSDL_CUBISM_PATH}/Framework/Rendering/OpenGL/*.cpp
+        ${KRKRSDL_CUBISM_PATH}/Framework/Rendering/Vulkan/*.cpp
         ${KRKRSDL_CUBISM_PATH}/Framework/Type/*.cpp
         ${KRKRSDL_CUBISM_PATH}/Framework/Utils/*.cpp
     )
@@ -179,6 +180,7 @@ if(LINUX OR NINTENDO_SWITCH)
         ${KRKRSDL_PLUGINS_PATH}/krkrlive2d.cpp
         ${KRKRSDL_PLUGINS_PATH}/krkrgles.cpp
         ${KRKRSDL_PLUGINS_PATH}/live2d_gl_bridge.cpp
+        ${KRKRSDL_PLUGINS_PATH}/live2d_vk_bridge.cpp
         ${KRKRSDL_CUBISM_FRAMEWORK_SRC}
     )
     if(NINTENDO_SWITCH)
