@@ -1,8 +1,12 @@
 #include <GLFW/glfw3.h>
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 struct GLFWwindow {
     SDL_Window *win;
@@ -200,7 +204,78 @@ static void emit_key(GLFWwindow *w, int key, int action)
 static float axis_sx, axis_sy;
 
 #ifdef __SWITCH__
-#include <switch.h>
+static PadState g_pad_state;
+static int g_pad_inited = 0;
+static float g_pad_cx = 0.5f, g_pad_cy = 0.5f;
+static int g_pad_visible = 0, g_pad_armed = 1;
+static int g_pad_left_down = 0, g_pad_right_down = 0;
+static Uint64 g_pad_last_ms = 0;
+
+static void sw_pad_deadzone(Sint16 rx, Sint16 ry, float *ox, float *oy) {
+    const float dz = 0.15f;
+    float x = (float)rx / 32767.0f, y = (float)ry / 32767.0f;
+    float mag = sqrtf(x * x + y * y);
+    if (mag <= dz) { *ox = *oy = 0.0f; return; }
+    if (mag > 1.0f) { x /= mag; y /= mag; mag = 1.0f; }
+    float k = ((mag - dz) / (1.0f - dz)) / mag;
+    *ox = x * k; *oy = y * k;
+}
+static void switch_poll_pad(GLFWwindow *w) {
+    if (!w) return;
+    if (!g_pad_inited) {
+        padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+        padInitializeDefault(&g_pad_state);
+        g_pad_inited = 1;
+    }
+    padUpdate(&g_pad_state);
+    if (!padIsConnected(&g_pad_state)) return;
+    HidAnalogStickState L = padGetStickPos(&g_pad_state, 0);
+    float lx = 0, ly = 0;
+    sw_pad_deadzone((Sint16)L.x, (Sint16)L.y, &lx, &ly);
+    ly = -ly;
+    float mag = sqrtf(lx * lx + ly * ly);
+    if (g_pad_armed) { if (mag > 0.0f) g_pad_visible = 1; }
+    else if (mag > 0.5f) { g_pad_armed = 1; g_pad_visible = 1; }
+    Uint64 now = SDL_GetTicks();
+    if (g_pad_last_ms == 0) g_pad_last_ms = now;
+    float dt = (float)(now - g_pad_last_ms) / 1000.0f;
+    g_pad_last_ms = now;
+    if (dt > 0.033f) dt = 0.033f;
+    int ww = 1280, wh = 720;
+    SDL_GetWindowSize(w->win, &ww, &wh);
+    if (ww <= 0) ww = 1280;
+    if (wh <= 0) wh = 720;
+    if (!g_pad_left_down && !g_pad_right_down && g_pad_visible && (lx != 0 || ly != 0)) {
+        float dx = lx * 0.55f * dt, dy = ly * 0.55f * dt;
+        float sm = sqrtf(dx * dx + dy * dy);
+        if (sm > 0.015f) { dx *= 0.015f / sm; dy *= 0.015f / sm; }
+        float nx = g_pad_cx + dx, ny = g_pad_cy + dy;
+        if (nx < 0) nx = 0; if (nx > 1) nx = 1;
+        if (ny < 0) ny = 0; if (ny > 1) ny = 1;
+        if ((nx - g_pad_cx) * (nx - g_pad_cx) + (ny - g_pad_cy) * (ny - g_pad_cy) >= 0.002f * 0.002f) {
+            g_pad_cx = nx; g_pad_cy = ny;
+            w->cx = g_pad_cx * (ww - 1);
+            w->cy = g_pad_cy * (wh - 1);
+            if (w->cursor_cb) w->cursor_cb(w, w->cx, w->cy);
+        }
+    }
+    Uint64 bd = padGetButtonsDown(&g_pad_state), bu = padGetButtonsUp(&g_pad_state);
+    if ((bd | bu) & (HidNpadButton_A | HidNpadButton_B)) {
+        if (bd & (HidNpadButton_A | HidNpadButton_B)) { g_pad_armed = 1; g_pad_visible = 1; }
+        if (g_pad_visible) {
+            w->cx = g_pad_cx * (ww - 1);
+            w->cy = g_pad_cy * (wh - 1);
+            if (w->cursor_cb) w->cursor_cb(w, w->cx, w->cy);
+            if (bd & HidNpadButton_A) { g_pad_left_down = 1; emit_mouse(w, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS); }
+            if (bu & HidNpadButton_A) { g_pad_left_down = 0; emit_mouse(w, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE); }
+            if (bd & HidNpadButton_B) { g_pad_right_down = 1; emit_mouse(w, GLFW_MOUSE_BUTTON_RIGHT, GLFW_PRESS); }
+            if (bu & HidNpadButton_B) { g_pad_right_down = 0; emit_mouse(w, GLFW_MOUSE_BUTTON_RIGHT, GLFW_RELEASE); }
+        }
+    }
+    if (bd & HidNpadButton_Y) emit_key(w, GLFW_KEY_LEFT_CONTROL, GLFW_PRESS);
+    if (bu & HidNpadButton_Y) emit_key(w, GLFW_KEY_LEFT_CONTROL, GLFW_RELEASE);
+}
+
 static Uint32 g_touch_finger = 0;
 static int g_touch_active = 0, g_touch_wait_release = 0;
 static double g_touch_x = 0, g_touch_y = 0;
@@ -248,6 +323,7 @@ static void switch_poll_touch(GLFWwindow *w)
     if (w->cy > wh - 1) w->cy = wh - 1;
     g_touch_x = w->cx; g_touch_y = w->cy;
     g_touch_active = 1;
+    g_pad_visible = 0; g_pad_armed = 0;
     if (w->cursor_cb) w->cursor_cb(w, w->cx, w->cy);
     emit_mouse(w, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS);
 }
@@ -259,6 +335,7 @@ void glfwPollEvents(void)
     if (!w) return;
 #ifdef __SWITCH__
     switch_poll_touch(w);
+    switch_poll_pad(w);
     if (!g_pad) {
         int count = 0;
         SDL_JoystickID *ids = SDL_GetGamepads(&count);
