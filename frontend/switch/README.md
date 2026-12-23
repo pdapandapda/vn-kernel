@@ -13,7 +13,7 @@ TV 自动缩放、libnx 手柄 + 触摸、右上角“设置”查看六个内�
 
 ```
 build/switch/
-  vnrun_switch.nro
+  vnrun.nro
   kernels/
     lune.nro      (已移植)
     advhd.nro     (已移植)
@@ -26,11 +26,11 @@ build/switch/
 部署到 SD 卡时把 `build/switch/` 整个复制到 `sdmc:/switch/vnrun/`，即：
 
 ```
-sdmc:/switch/vnrun/vnrun_switch.nro
+sdmc:/switch/vnrun/vnrun.nro
 sdmc:/switch/vnrun/kernels/<id>.nro
 ```
 
-从 hbmenu 启动 `vnrun_switch.nro`。内核 NRO 的查找顺序：
+从 hbmenu 启动 `vnrun.nro`（复制为 `vnrun-debug.nro` 即开启前端调试日志）。内核 NRO 的查找顺序：
 `<vnrun.nro 所在目录>/kernels/<id>.nro`、`<所在目录>/<id>.nro`、
 `sdmc:/switch/vnrun/kernels/<id>.nro`、`sdmc:/switch/vnrun/<id>.nro`、
 `sdmc:/switch/<id>.nro`、`sdmc:/switch/<id>_switch.nro`，以及 krkr/siglus 的旧路径
@@ -42,9 +42,9 @@ sdmc:/switch/vnrun/kernels/<id>.nro
 
 1. 保存必要的状态（lune `sysdata_save()`、artemis `PersistSystemState()`、
    siglus `siglus_switch_engine_flush()` 全局存档）；
-2. 通过 `envSetNextLoad()` 把下一个 NRO 指回 `vnrun_switch.nro`
-   （优先内核同目录 `../vnrun_switch.nro`，其次 `sdmc:/switch/vnrun/`；
-   debug 内核优先 `vnrun-debug.nro`）；
+2. 通过 `envSetNextLoad()` 把下一个 NRO 指回 `vnrun.nro`
+   （优先内核同目录 `../vnrun.nro`，其次 `sdmc:/switch/vnrun/`；
+   debug 内核优先 `vnrun-debug.nro`；旧名 `vnrun_switch.nro` 仅作兼容回退）；
 3. 调用 `_exit(0)`，由 libnx 的 `__libnx_exit` 执行 `userAppExit`
    （`socketExit` + `romfsExit`）和 loader 返回钩子。
 

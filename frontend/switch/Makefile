@@ -5,7 +5,7 @@ DEVKITA64 ?= $(DEVKITPRO)/devkitA64
 PORTLIBS  ?= $(DEVKITPRO)/portlibs/switch
 PKG_CONFIG ?= $(PORTLIBS)/bin/aarch64-none-elf-pkg-config
 
-TARGET := vnrun_switch
+TARGET := vnrun
 BUILD := build
 ROMFS := romfs
 CC := $(DEVKITA64)/bin/aarch64-none-elf-gcc

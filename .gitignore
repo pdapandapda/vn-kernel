@@ -25,4 +25,7 @@ frontend/switch/romfs/
 frontend/switch/vnrun_switch.elf
 frontend/switch/vnrun_switch.map
 frontend/switch/vnrun_switch.nacp
-frontend/switch/vnrun_switch.nro
+frontend/switch/vnrun.nro
+frontend/switch/vnrun.elf
+frontend/switch/vnrun.nacp
+frontend/switch/vnrun.map

@@ -30,7 +30,7 @@ ARTEMIS_DIR := $(ROOT)/kernels/artemis
 switch-portlibs:
 	bash $(ROOT)/scripts/build_switch_portlibs.sh
 
-# Switch 统一前端 vnrun（launcher NRO）: build/switch/vnrun_switch.nro
+# Switch 统一前端 vnrun（launcher NRO）: build/switch/vnrun.nro
 vnrun-switch:
 	bash $(ROOT)/scripts/build_vnrun_switch.sh
 lune-switch:

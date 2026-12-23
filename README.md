@@ -216,7 +216,7 @@ vnrun "/mnt/E/PC/lilith/akunoonnakanbu"                # → artemis（root.pfs�
 - 各内核单独运行（不经过 vnrun）时未设置 `VN_DEBUG`，保持各自原有默认行为。
 
 Switch NRO 同样用文件名后缀切换：保持原名（`lune.nro` / `advhd.nro` / `krkr.nro` /
-`artemis.nro` / `siglus.nro` / `vnrun_switch.nro`）为干净版；复制成
+`artemis.nro` / `siglus.nro` / `vnrun.nro`）为干净版；复制成
 `lune-debug.nro`、`advhd-debug.nro`、`krkr-debug.nro`、`artemis-debug.nro`、
 `siglus-debug.nro`、`vnrun-debug.nro` 后启动即自动打开对应内核（或前端）的调试日志，
 无需另编调试版 NRO。`vnrun-debug.nro` 会优先加载同目录/kernels 下的 `<id>-debug.nro`，
