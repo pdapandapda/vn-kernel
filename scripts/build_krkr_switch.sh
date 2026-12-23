@@ -8,6 +8,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 DIR="$ROOT/kernels/krkr"
 BUILD="$DIR/build-switch"
 OUT="$ROOT/build/switch/kernels"
+"$ROOT/scripts/ensure_krkr_cubism.sh"
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 
 mkdir -p "$OUT"

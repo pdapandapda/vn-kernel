@@ -17,6 +17,7 @@ KRKR="$ROOT/kernels/krkr"
 PLUTO="$KRKR/third_party/plutovg"
 PREFIX="$PLUTO/prefix"
 
+"$ROOT/scripts/ensure_krkr_cubism.sh"
 MODE="${1:-shared}"
 if [ "$MODE" = "both" ]; then
     "$0" shared
