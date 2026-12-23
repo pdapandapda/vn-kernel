@@ -6086,7 +6086,18 @@ int main(int argc, char **argv) {
     if (R_FAILED(rRomfs))
         fprintf(stderr, "[nx] romfsInit failed: 0x%08x\n", rRomfs);
 #endif
+    char resolved_pac[1200];
     const char *pac = argc > 1 ? argv[1] : "srp.pac";
+    {
+        struct stat pst;
+        if (stat(pac, &pst) == 0 && S_ISDIR(pst.st_mode)) {
+            static const char *const cands[] = { "GameData/srp.pac", "srp.pac", "game/srp.pac" };
+            for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+                snprintf(resolved_pac, sizeof(resolved_pac), "%s/%s", pac, cands[i]);
+                if (stat(resolved_pac, &pst) == 0 && S_ISREG(pst.st_mode)) { pac = resolved_pac; break; }
+            }
+        }
+    }
 #ifdef __SWITCH__
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 #endif
