@@ -113,10 +113,15 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 	${KRKRSDL_TJS2_PATH}
 )
 
-if(LINUX AND KRKRSDL_CUBISM_INCLUDE_DIRS)
+if((LINUX OR NINTENDO_SWITCH) AND KRKRSDL_CUBISM_INCLUDE_DIRS)
     target_include_directories(${PROJECT_NAME} PRIVATE ${KRKRSDL_CUBISM_INCLUDE_DIRS})
     target_compile_definitions(${PROJECT_NAME} PRIVATE CSM_TARGET_HARMONYOS_ES3=1)
-    target_link_libraries(${PROJECT_NAME} PRIVATE EGL GLESv2 ${KRKRSDL_CUBISM_CORE_LIB})
+    if(NINTENDO_SWITCH)
+        # Switch 的 EGL/GLESv2 在下面的 Switch 链接段统一给出
+        target_link_libraries(${PROJECT_NAME} PRIVATE ${KRKRSDL_CUBISM_CORE_LIB})
+    else()
+        target_link_libraries(${PROJECT_NAME} PRIVATE EGL GLESv2 ${KRKRSDL_CUBISM_CORE_LIB})
+    endif()
 endif()
 
 # 依赖库
