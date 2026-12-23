@@ -894,6 +894,20 @@ static float draw_wrapped_impl(const char *text, float x, float y, float maxw,
                         if (had_clip) SDL_GetRenderClipRect(g_ren, &prev_clip);
                         SDL_Rect clip = { (int)floorf(x), (int)floorf(y - 4.0f),
                                           pw + 2, (int)ceilf(lineh) + 10 };
+#ifdef __SWITCH__
+                        {
+                            static int last_rev = -1;
+                            if (remain != last_rev) {
+                                last_rev = remain;
+                                float sx = 0, sy = 0;
+                                SDL_GetRenderScale(g_ren, &sx, &sy);
+                                int lw = 0, lh2 = 0;
+                                TTF_GetStringSize(g_font, hit->lines[i], 0, &lw, &lh2);
+                                fprintf(stderr, "[txt] rev=%d/%d pw=%d linew=%d clip=%d,%d,%d,%d scale=%.2f,%.2f\n",
+                                        remain, lc, pw, lw, clip.x, clip.y, clip.w, clip.h, sx, sy);
+                            }
+                        }
+#endif
                         SDL_SetRenderClipRect(g_ren, &clip);
                         draw_line_styled(hit->lines[i], x, y, col, vcol);
                         SDL_SetRenderClipRect(g_ren, had_clip ? &prev_clip : NULL);
@@ -6141,6 +6155,9 @@ int main(int argc, char **argv) {
         return 1;
     }
     dbg_init();
+#ifdef __SWITCH__
+    fprintf(stderr, "[nx] lune build 2026-12-23-clip-reveal\n");
+#endif
     int win_w = WIN_W, win_h = WIN_H;
 #ifdef __SWITCH__
     switch_native_size(&win_w, &win_h);
@@ -6228,6 +6245,20 @@ int main(int argc, char **argv) {
         switch_pump_touch();
         switch_sync_window_size();
         sw_pad_poll();
+        {
+            static int last_ww = -1, last_wh = -1, last_ow = -1, last_oh = -1;
+            int ww = 0, wh = 0, ow = 0, oh = 0;
+            float rsx = 0, rsy = 0;
+            if (g_win) SDL_GetWindowSize(g_win, &ww, &wh);
+            if (g_ren) {
+                SDL_GetCurrentRenderOutputSize(g_ren, &ow, &oh);
+                SDL_GetRenderScale(g_ren, &rsx, &rsy);
+            }
+            if (ww != last_ww || wh != last_wh || ow != last_ow || oh != last_oh) {
+                last_ww = ww; last_wh = wh; last_ow = ow; last_oh = oh;
+                fprintf(stderr, "[nx] win=%dx%d out=%dx%d scale=%.2f,%.2f\n", ww, wh, ow, oh, rsx, rsy);
+            }
+        }
 #endif
         SDL_Event e;
         {   /* test hook: SIM_LOAD_SLOT=N loads savedata.00N through the real
