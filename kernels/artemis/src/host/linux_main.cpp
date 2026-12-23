@@ -29,6 +29,20 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
+#ifdef __SWITCH__
+#include <switch.h>
+// libnx 入口钩子：nxlink -s 日志重定向 + NRO romfs 挂载。
+extern "C" void userAppInit(void)
+{
+    socketInitializeDefault();
+    nxlinkStdio();
+    hidInitializeTouchScreen();
+    romfsInit();
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+}
+#endif
+
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
