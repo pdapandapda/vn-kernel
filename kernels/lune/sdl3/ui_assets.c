@@ -109,6 +109,9 @@ UiTex *ui_tex_get(SDL_Renderer *ren, const char *name, int tint_dark) {
     Image im;
     memset(&im, 0, sizeof(im));
     if (ui_load(name, &im) && im.w > 0 && im.h > 0) {
+        if (getenv("SIM_TRACE") && strncmp(name, "title", 5) == 0) {
+            fprintf(stderr, "[tex] %s %dx%d canvas=%dx%d px=%d pt=%d\n", name, im.w, im.h, im.canvas_w, im.canvas_h, im.place_x, im.place_top);
+        }
         if (getenv("SIM_TRACE") && name[0] == 'C' && name[1] == '0') {
             int z = 0;
             for (int i = 0; i < im.w * im.h; i++) if (im.rgba[i * 4 + 3] == 0) z++;

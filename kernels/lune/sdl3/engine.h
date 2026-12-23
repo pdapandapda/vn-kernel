@@ -185,6 +185,7 @@ int vm_shake_slot_get(int idx, int *active, int *xs, int *xe, int *ys, int *ye,
                       int *dur, int *count, int *mode6, unsigned *serial);
 const char *vm_fx_name(void);
 const int *vm_fx_args(void);
+void vm_fx_end(void);
 int  vm_char_count(void);
 void vm_char_get(int i, char *name, size_t nsz, float *x, float *sx, float *sy);
 int  vm_win_style(void);

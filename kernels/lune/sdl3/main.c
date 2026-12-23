@@ -556,6 +556,7 @@ static TextEnt *g_txt_head, *g_txt_tail;
 static int g_txt_n;
 static size_t g_txt_bytes;
 static Uint64 g_txt_seq;
+static Uint64 g_txt_misses, g_txt_evicts;
 
 static uint64_t txt_hash(TTF_Font *font, const char *s, SDL_Color c) {
     uint64_t h = 1469598103934665603ULL;
@@ -601,6 +602,7 @@ static void txt_free(TextEnt *e) {
     free(e->text);
     free(e);
     if (g_txt_n > 0) g_txt_n--;
+    g_txt_evicts++;
 }
 
 static void text_cache_shutdown(void) {
@@ -627,6 +629,10 @@ static void draw_text_cached(TTF_Font *font, const char *s, float x, float y, SD
             return;
         }
     }
+    g_txt_misses++;
+#ifdef __SWITCH__
+    fprintf(stderr, "[txt] miss t=%llu %s\n", (unsigned long long)SDL_GetTicks(), s);
+#endif
     SDL_Surface *surf = TTF_RenderText_Blended(font, s, 0, col);
     if (!surf) return;
     SDL_Texture *tex = SDL_CreateTextureFromSurface(g_ren, surf);
@@ -6105,6 +6111,11 @@ static SDL_Renderer *try_render_gles(SDL_Window *win, int major, const char *lab
 }
 
 static SDL_Renderer *create_best_renderer(SDL_Window *win) {
+    const char *gflag = getenv("SIM_FORCE_GLES");
+#ifdef __SWITCH__
+    { FILE *gf = fopen("sdmc:/switch/lune_gles3.flag", "rb"); if (gf) { fclose(gf); setenv("SIM_FORCE_GLES", "1", 1); gflag = "1"; } }
+#endif
+    if (gflag && *gflag) return try_render_gles(win, 3, "gles3");
     const char *sim = getenv("SIM_RENDERER");
     if (sim && *sim) {
         if (!strcasecmp(sim, "vulkan")) return try_render_driver(win, "vulkan", "vulkan");
@@ -6135,12 +6146,81 @@ static SDL_Renderer *create_best_renderer(SDL_Window *win) {
     return NULL;
 }
 
+/* ---- G20/0x0008 effect layer ------------------------------------------
+   mode 2 (+ tall image) = vertical scroll of the title opening art:
+   args[2] is the signed start Y offset (negative), args[5] the duration in
+   ms.  The image scrolls up to y=0 (content moves downwards on screen, i.e.
+   "从下向上卷动") and removes itself once the duration elapses; the bg the
+   script switched to underneath (title2) matches the last frame. */
+static int fx_is_scroll(void) {
+    const int *fa = vm_fx_args();
+    return fa && fa[0] == 2;
+}
+
+static int fx_scroll_eval(Uint64 now, UiTex **out_tex, float *out_y) {
+    const char *fxn = vm_fx_name();
+    if (!fxn || !fxn[0] || !fx_is_scroll()) return 0;
+    const int *fa = vm_fx_args();
+    float dur = (fa && fa[5] > 0) ? (float)fa[5] : 1500.0f;
+    if (strcmp(fxn, g_fx_shown) != 0) {
+        snprintf(g_fx_shown, sizeof(g_fx_shown), "%s", fxn);
+        g_fx_t0 = now;
+    }
+    float el = (float)(now - g_fx_t0);
+    if (el >= dur) {
+        vm_fx_end();
+        g_fx_shown[0] = 0;
+        return 0;
+    }
+    UiTex *ft = ui_tex_get(g_ren, fxn, 0);
+    if (!ft || !ft->tex) return 0;
+    float p = el / dur;
+    if (p < 0) p = 0;
+    if (p > 1) p = 1;
+    float sh = (float)ft->h * ((float)WIN_W / (float)ft->w);
+    float y0 = (float)(int16_t)(fa[2] & 0xffff);
+    if (y0 > 0) y0 = 0;
+    if (y0 < -(sh - (float)WIN_H)) y0 = -(sh - (float)WIN_H);
+    if (out_tex) *out_tex = ft;
+    if (out_y) *out_y = y0 * (1.0f - p);
+    return 1;
+}
+
+/* Drawn topmost (above menu/logo/dialog) so the title UI only becomes
+   visible when the scroll finishes, as in the original. */
+static void draw_fx_scroll_top(Uint64 now) {
+    UiTex *ft = NULL;
+    float y = 0;
+    if (!fx_scroll_eval(now, &ft, &y) || !ft || !ft->tex) return;
+    float sh = (float)ft->h * ((float)WIN_W / (float)ft->w);
+    SDL_SetTextureAlphaMod(ft->tex, 255);
+    SDL_SetTextureBlendMode(ft->tex, SDL_BLENDMODE_BLEND);
+    SDL_FRect dst = { 0.0f, y, (float)WIN_W, sh };
+    SDL_RenderTexture(g_ren, ft->tex, NULL, &dst);
+}
+
 int main(int argc, char **argv) {
 #ifdef __SWITCH__
     Result rRomfs = romfsInit();
     if (R_FAILED(rRomfs))
         fprintf(stderr, "[nx] romfsInit failed: 0x%08x\n", rRomfs);
 #endif
+    {
+        static char *nargv[8];
+        int nn = 0;
+        if (argc > 0) nargv[nn++] = argv[0];
+        for (int ai = 1; ai < argc && nn < 7; ai++) {
+            if (strncmp(argv[ai], "--renderer=", 11) == 0) {
+                setenv("SIM_RENDERER", argv[ai] + 11, 1);
+                fprintf(stderr, "[nx] --renderer=%s\n", argv[ai] + 11);
+                continue;
+            }
+            nargv[nn++] = argv[ai];
+        }
+        nargv[nn] = NULL;
+        argc = nn;
+        argv = nargv;
+    }
     char resolved_pac[1200];
     const char *pac = argc > 1 ? argv[1] : "srp.pac";
     {
@@ -6162,7 +6242,7 @@ int main(int argc, char **argv) {
     }
     dbg_init();
 #ifdef __SWITCH__
-    fprintf(stderr, "[nx] lune build 2026-12-23-clip-reveal\n");
+    fprintf(stderr, "[nx] lune build 2026-12-23-title-scroll sdl=%s\n", SDL_GetRevision());
 #endif
     int win_w = WIN_W, win_h = WIN_H;
 #ifdef __SWITCH__
@@ -6185,7 +6265,11 @@ int main(int argc, char **argv) {
     g_win = win;
     g_ren = create_best_renderer(win);
     if (!g_ren) { fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError()); return 1; }
-    fprintf(stderr, "[render] backend=%s (%s)\n", g_renderer_label, SDL_GetRendererName(g_ren));
+    {
+        int vs = -1;
+        SDL_GetRenderVSync(g_ren, &vs);
+        fprintf(stderr, "[render] backend=%s (%s) vsync=%d\n", g_renderer_label, SDL_GetRendererName(g_ren), vs);
+    }
     SDL_SetRenderDrawBlendMode(g_ren, SDL_BLENDMODE_BLEND);
     SDL_SetRenderLogicalPresentation(g_ren, WIN_W, WIN_H, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     g_frame_tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888,
@@ -6351,6 +6435,12 @@ int main(int argc, char **argv) {
                 Uint64 tt = SDL_GetTicks();
                 if (tt < g_load_trans_t0 + (Uint64)LTRANS_TOTAL_MS) continue;
                 g_load_trans_active = 0;
+            }
+            /* G20/0008 title scroll covers the title menu: ignore input until
+               the effect finishes (like the original opening). */
+            if (fx_is_scroll()) {
+                if (e.type == SDL_EVENT_QUIT) running = 0;
+                continue;
             }
             if (!g_confirm_kind && (vm_charaview_active() || g_cv_open)) { charaview_event(&e); continue; }
             switch (e.type) {
@@ -7158,9 +7248,13 @@ int main(int argc, char **argv) {
             }
             /* G20/000c animated CG / background layer (drawn above static bg) */
             draw_cg_anim_layer(tnow);
-            /* G20/0x0008 special effect image layer (eyecatch / title1 opening) */
+            /* G20/0x0008 special effect image layer (eyecatch / title1 opening).
+               The vertical-scroll variant (mode 2) is drawn topmost at the end
+               of the frame so it covers the title menu until the scroll ends. */
             const char *fxn = vm_fx_name();
-            if (fxn && fxn[0]) {
+            if (fxn && fxn[0] && fx_is_scroll()) {
+                /* handled by draw_fx_scroll_top() */
+            } else if (fxn && fxn[0]) {
                 if (strcmp(fxn, g_fx_shown) != 0) {
                     snprintf(g_fx_shown, sizeof(g_fx_shown), "%s", fxn);
                     g_fx_t0 = tnow;
@@ -7404,6 +7498,7 @@ int main(int argc, char **argv) {
         }
         }
         draw_flash_overlay();
+        draw_fx_scroll_top(now);
         /* present the offscreen 1280x720 frame (with optional shake offset) */
         SDL_SetRenderTarget(g_ren, NULL);
         SDL_SetRenderScale(g_ren, 1.0f, 1.0f);
@@ -7439,6 +7534,21 @@ int main(int argc, char **argv) {
         sw_pad_draw(g_ren);
 #endif
         SDL_RenderPresent(g_ren);
+        {
+            static Uint64 dbg_last_sec = 0, dbg_frames = 0;
+            Uint64 dbg_now = SDL_GetTicks();
+            dbg_frames++;
+            if (g_name_ui.open && dbg_now / 1000 != dbg_last_sec) {
+                dbg_last_sec = dbg_now / 1000;
+                int vs2 = -1;
+                SDL_GetRenderVSync(g_ren, &vs2);
+                fprintf(stderr, "[diag] sec=%llu frames=%llu txt_n=%d bytes=%zu miss=%llu evict=%llu caret=%d vsync=%d\n",
+                        (unsigned long long)(dbg_now / 1000), (unsigned long long)dbg_frames,
+                        g_txt_n, g_txt_bytes,
+                        (unsigned long long)g_txt_misses, (unsigned long long)g_txt_evicts,
+                        (int)((SDL_GetTicks() / 500u) % 2u == 0u), vs2);
+            }
+        }
         SDL_Delay(4);
     }
     sysdata_save();

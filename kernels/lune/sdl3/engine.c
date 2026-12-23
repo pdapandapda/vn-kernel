@@ -1738,6 +1738,8 @@ const char *vm_menu_bg(void) { return g_menu_bg; }
 const char *vm_bg_name(void) { return g_bg_name; }
 int vm_bg_mode(void) { return g_bg_mode; }
 const char *vm_fx_name(void) { return g_fx_name; }
+/* Remove the G20/0x0008 effect layer once its duration has elapsed. */
+void vm_fx_end(void) { g_fx_name[0] = 0; g_fx_arg[0] = 0; }
 const int *vm_fx_args(void) { return g_fx_arg; }
 unsigned vm_cg_anim_serial(void) { return g_cg_anim_serial; }
 int vm_cg_anim_get(char *name, size_t nsz, int *x1, int *y1, int *x2, int *y2,
@@ -2181,7 +2183,12 @@ static void parse_gfx(Ins *in) {
             }
             snprintf(g_bg_name, sizeof(g_bg_name), "%s", (char *)tmp + name_off);
             seen_mark_cg(g_bg_name); /* CG image shown -> mark [HCG] entry seen */
-            g_fx_name[0] = 0; /* BG change removes the G20/0x0008 effect layer */
+            /* G20/0x0008 effect layer: the vertical scroll variant (mode 2,
+               title1 opening) keeps running for its full duration while the
+               script switches the background underneath (wh -> title1_2 ->
+               title2 within ~1s of starting the 30s scroll); other effect
+               images are removed by a BG change as before. */
+            if (!(g_fx_arg[0] == 2)) g_fx_name[0] = 0;
             g_cg_anim_active = 0; /* ...and clears G20/000c animated CG layers (0x41aca0) */
             g_cg_anim_name[0] = 0;
             char msg[96];
