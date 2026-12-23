@@ -701,6 +701,8 @@ typedef struct {
     Uint64 last;
 } WrapEnt;
 
+static int utf8_chars(const char *s);
+static int utf8_prefix(const char *s, int chars, char *out, size_t osz);
 static WrapEnt g_wrap[WRAP_SLOTS];
 static Uint64 g_wrap_seq;
 
@@ -795,8 +797,9 @@ static void draw_line_styled(const char *line, float x, float y, SDL_Color col,
     }
 }
 
-static float draw_wrapped_ex(const char *text, float x, float y, float maxw,
-                             float lineh, SDL_Color col, const SDL_Color *vcol) {
+static float draw_wrapped_impl(const char *text, float x, float y, float maxw,
+                               float lineh, SDL_Color col, const SDL_Color *vcol,
+                               int reveal_chars) {
     if (!text) return y;
     WrapEnt *hit = NULL;
     for (int i = 0; i < WRAP_SLOTS; i++) {
@@ -868,15 +871,48 @@ static float draw_wrapped_ex(const char *text, float x, float y, float maxw,
     } else {
         hit->last = ++g_wrap_seq;
     }
+    int remain = reveal_chars; /* <0: full text */
     for (int i = 0; i < hit->nl; i++) {
         if (hit->lines[i] && hit->lines[i][0]) {
-            draw_line_styled(hit->lines[i], x, y, col, vcol);
+            if (remain < 0) {
+                draw_line_styled(hit->lines[i], x, y, col, vcol);
+            } else if (remain > 0) {
+                int lc = utf8_chars(hit->lines[i]);
+                if (remain >= lc) {
+                    draw_line_styled(hit->lines[i], x, y, col, vcol);
+                    remain -= lc;
+                } else {
+                    /* Typewriter reveal without re-shaping: layout the full line once
+                       and clip it to the pixel width of the visible prefix. */
+                    char pfx[WRAP_LINE_MAX];
+                    utf8_prefix(hit->lines[i], remain, pfx, sizeof(pfx));
+                    int pw = 0, ph = 0;
+                    TTF_GetStringSize(g_font, pfx, 0, &pw, &ph);
+                    if (pw > 0) {
+                        SDL_Rect prev_clip;
+                        bool had_clip = SDL_RenderClipEnabled(g_ren);
+                        if (had_clip) SDL_GetRenderClipRect(g_ren, &prev_clip);
+                        SDL_Rect clip = { (int)floorf(x), (int)floorf(y - 4.0f),
+                                          pw + 2, (int)ceilf(lineh) + 10 };
+                        SDL_SetRenderClipRect(g_ren, &clip);
+                        draw_line_styled(hit->lines[i], x, y, col, vcol);
+                        SDL_SetRenderClipRect(g_ren, had_clip ? &prev_clip : NULL);
+                    }
+                    remain = 0;
+                }
+            }
             y += lineh;
         } else {
             y += lineh;
         }
+        if (remain == 0) break;
     }
     return y;
+}
+
+static float draw_wrapped_ex(const char *text, float x, float y, float maxw,
+                             float lineh, SDL_Color col, const SDL_Color *vcol) {
+    return draw_wrapped_impl(text, x, y, maxw, lineh, col, vcol, -1);
 }
 
 static float draw_wrapped(const char *text, float x, float y, float maxw,
@@ -1230,10 +1266,10 @@ static void draw_dialogue_text(const Event *ev, Uint64 now) {
     int lh = TTF_GetFontHeight(g_font) - 2;
     /* SYSTEM テキスト速度: reveal one character per interval; a click while
        typing completes the line first (handled by the input branch). */
-    char shown_txt[4200];
-    if (ev->type == EV_TEXT) {
-        int total = utf8_chars(ev->text);
-        int shown;
+    int total = utf8_chars(ev->text);
+    int shown = total;
+    int is_text = (ev->type == EV_TEXT);
+    if (is_text) {
         if (g_txt_force_full || total <= 0) {
             shown = total;
         } else {
@@ -1244,18 +1280,17 @@ static void draw_dialogue_text(const Event *ev, Uint64 now) {
             if (shown > total) shown = total;
         }
         g_txt_done = (shown >= total) ? 1 : 0;
-        if (shown >= total) snprintf(shown_txt, sizeof(shown_txt), "%s", ev->text);
-        else utf8_prefix(ev->text, shown, shown_txt, sizeof(shown_txt));
-    } else {
-        snprintf(shown_txt, sizeof(shown_txt), "%s", ev->text);
     }
     if (ev->speaker[0]) draw_text_shadow(ev->speaker, (float)npx, (float)npy, tcol);
     if (ev->speaker[0]) {
         char qt[8400];
-        snprintf(qt, sizeof(qt), "\xe3\x80\x8c%s\xe3\x80\x8d", shown_txt);
-        draw_wrapped_ex(qt, (float)txtx, (float)txty, (float)maxw, (float)lh, tcol, vcolp);
+        snprintf(qt, sizeof(qt), "\xe3\x80\x8c%s\xe3\x80\x8d", ev->text);
+        int rev = -1;
+        if (is_text && shown < total) rev = shown + 1; /* visible opening quote + shown chars */
+        draw_wrapped_impl(qt, (float)txtx, (float)txty, (float)maxw, (float)lh, tcol, vcolp, rev);
     } else {
-        draw_wrapped_ex(shown_txt, (float)txtx, (float)txty, (float)maxw, (float)lh, tcol, vcolp);
+        draw_wrapped_impl(ev->text, (float)txtx, (float)txty, (float)maxw, (float)lh, tcol, vcolp,
+                          is_text ? shown : -1);
     }
 }
 
@@ -5031,9 +5066,8 @@ static int sw_cur_load(void) {
 }
 static void sw_pad_draw(SDL_Renderer *ren) {
     if (!ren || !g_pad_visible) return;
-    SDL_SetRenderViewport(ren, NULL);
-    SDL_SetRenderScale(ren, 1.0f, 1.0f);
-    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    /* 光标直接按渲染器逻辑坐标 (1280x720) 绘制；不要再改 viewport/scale，
+       否则会打断 SDL 的 logical presentation，在 Switch 上表现为画面刷新闪烁。 */
     int ww = 1280, wh = 720;
     if (g_win) SDL_GetWindowSize(g_win, &ww, &wh);
     if (ww <= 0) ww = 1280;
@@ -5058,6 +5092,7 @@ static void sw_pad_draw(SDL_Renderer *ren) {
             };
             SDL_SetTextureColorMod(g_cur_tex, 255, 255, 255);
             SDL_SetTextureAlphaMod(g_cur_tex, 255);
+            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
             int drew = SDL_RenderTexture(ren, g_cur_tex, NULL, &dst);
             { static int draw_logged = 0; if (!draw_logged) { draw_logged = 1; fprintf(stderr, "[CURSOR] SDL draw at (%.1f,%.1f) dst %.1fx%.1f ok=%d\n", lx, ly, dst.w, dst.h, drew); } }
             if (drew) return;
