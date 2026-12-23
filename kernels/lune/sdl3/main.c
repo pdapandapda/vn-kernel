@@ -5030,6 +5030,8 @@ static int sw_cur_load(void) {
 }
 static void sw_pad_draw(SDL_Renderer *ren) {
     if (!ren || !g_pad_visible) return;
+    SDL_SetRenderViewport(ren, NULL);
+    SDL_SetRenderScale(ren, 1.0f, 1.0f);
     int ow = 0, oh = 0;
     SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
     if (ow <= 0 || oh <= 0) return;
@@ -5053,8 +5055,10 @@ static void sw_pad_draw(SDL_Renderer *ren) {
                 SDL_FRect dst = { lx0, ly0, lx1 - lx0, ly1 - ly0 };
                 SDL_SetTextureColorMod(g_cur_tex, 255, 255, 255);
                 SDL_SetTextureAlphaMod(g_cur_tex, 255);
-                SDL_RenderTexture(ren, g_cur_tex, NULL, &dst);
-                return;
+                SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+                int drew = SDL_RenderTexture(ren, g_cur_tex, NULL, &dst);
+                { static int draw_logged = 0; if (!draw_logged) { draw_logged = 1; fprintf(stderr, "[CURSOR] SDL draw at (%.1f,%.1f) dst %.1fx%.1f ok=%d\n", wx, wy, dst.w, dst.h, drew); } }
+                if (drew) return;
             }
         }
     }

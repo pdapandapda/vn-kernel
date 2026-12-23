@@ -376,14 +376,14 @@ static int sw_cur_gl_init(void) {
     const char *vs = "attribute vec2 a_pos; attribute vec2 a_uv; varying vec2 v_uv; void main(){ v_uv=a_uv; gl_Position=vec4(a_pos,0.0,1.0); }";
     const char *fs = "precision mediump float; varying vec2 v_uv; uniform sampler2D u_tex; void main(){ gl_FragColor=texture2D(u_tex,v_uv); }";
     GLuint v = sw_gl_shader(GL_VERTEX_SHADER, vs), f = sw_gl_shader(GL_FRAGMENT_SHADER, fs);
-    if (!v || !f) return 0;
+    if (!v || !f) { fprintf(stderr, "[CURSOR] GL shader compile failed\n"); return 0; }
     g_cur_prog = glCreateProgram();
     glAttachShader(g_cur_prog, v); glAttachShader(g_cur_prog, f);
     glBindAttribLocation(g_cur_prog, 0, "a_pos");
     glBindAttribLocation(g_cur_prog, 1, "a_uv");
     glLinkProgram(g_cur_prog);
     GLint ok = 0; glGetProgramiv(g_cur_prog, GL_LINK_STATUS, &ok);
-    if (!ok) { g_cur_prog = 0; return 0; }
+    if (!ok) { g_cur_prog = 0; fprintf(stderr, "[CURSOR] GL program link failed\n"); return 0; }
     g_cur_u_tex = glGetUniformLocation(g_cur_prog, "u_tex");
     return 1;
 }
@@ -408,8 +408,10 @@ static void switch_draw_pad_cursor_gl(int fw, int fh) {
         2.f*x1/fw-1.f, 1.f-2.f*y1/fh, 1.f, 1.f,
         2.f*x0/fw-1.f, 1.f-2.f*y1/fh, 0.f, 1.f,
     };
-    GLint prevProg = 0, prevTex = 0;
+    GLint prevProg = 0, prevTex = 0, prevVp[4] = {0,0,0,0};
     glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
+    glGetIntegerv(GL_VIEWPORT, prevVp);
+    glViewport(0, 0, fw, fh);
     glActiveTexture(GL_TEXTURE0); glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
     glUseProgram(g_cur_prog);
     glBindTexture(GL_TEXTURE_2D, g_cur_tex);
@@ -420,9 +422,11 @@ static void switch_draw_pad_cursor_gl(int fw, int fh) {
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, verts);
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, verts + 2);
     glDrawArrays(GL_TRIANGLES, 0, 6);
+    { static int draw_logged = 0; if (!draw_logged) { draw_logged = 1; fprintf(stderr, "[CURSOR] GL draw at (%d,%d) size %dx%d\n", px, py, g_cur_w, g_cur_h); } }
     glDisableVertexAttribArray(0); glDisableVertexAttribArray(1);
     glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
     glUseProgram((GLuint)prevProg);
+    glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
 }
 
 static Uint32 g_touch_finger = 0;
