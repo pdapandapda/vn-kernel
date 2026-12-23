@@ -15,6 +15,30 @@ if [ ! -d "$SDK" ]; then
 fi
 if grep -q "KrkrCreateCubismRendererVulkan" "$SDK/Rendering/OpenGL/CubismRenderer_OpenGLES2.cpp" 2>/dev/null && \
    [ -f "$SDK/Rendering/Vulkan/Shaders/embedded_spirv.inc" ]; then
+    # 旧版已打过补丁的 SDK：补上 Vulkan 渲染器对强制隐藏 Drawable（马赛克层）的检查
+    VKSRC="$SDK/Rendering/Vulkan/CubismRenderer_Vulkan.cpp"
+    if [ -f "$VKSRC" ] && ! grep -q "IsDrawableForceHidden(drawableIndex)" "$VKSRC"; then
+        python3 - "$VKSRC" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+old = """    if (!GetModel()->GetDrawableDynamicFlagIsVisible(drawableIndex))
+    {
+        return;
+    }
+"""
+new = old + """    // 马赛克等被宿主强制隐藏的 Drawable（与 OpenGLES2 渲染器一致）
+    if (GetModel()->IsDrawableForceHidden(drawableIndex))
+    {
+        return;
+    }
+"""
+if old in s and "IsDrawableForceHidden(drawableIndex)" not in s:
+    s = s.replace(old, new, 1)
+    open(p, "w", encoding="utf-8").write(s)
+    print("[krkr-cubism] patched old SDK: Vulkan force-hidden drawables")
+PY
+    fi
     exit 0
 fi
 patch -p1 -d "$ROOT/kernels/krkr/cpp/plugins/cubism" < "$PATCH"

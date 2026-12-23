@@ -662,6 +662,27 @@
      BeginRenderTarget(drawCommandBuffer, false);
  
      for (csmInt32 i = 0; i < totalCount; ++i)
+@@ -2778,15 +2762,20 @@
+ void CubismRenderer_Vulkan::DrawDrawable(csmInt32 drawableIndex,
+                                          VkCommandBuffer updateCommandBuffer, VkCommandBuffer drawCommandBuffer, const VkCommandBufferBeginInfo& beginInfo)
+ {
+     // Drawableが表示状態でなければ処理をパスする
+     if (!GetModel()->GetDrawableDynamicFlagIsVisible(drawableIndex))
+     {
+         return;
+     }
++    // 马赛克等被宿主强制隐藏的 Drawable（与 OpenGLES2 渲染器一致）
++    if (GetModel()->IsDrawableForceHidden(drawableIndex))
++    {
++        return;
++    }
+ 
+     SubmitDrawToParentOffscreen(drawableIndex, DrawableObjectType_Drawable, updateCommandBuffer, drawCommandBuffer, beginInfo);
+ 
+     // クリッピングマスク
+     CubismClippingContext_Vulkan* clipContext = (_drawableClippingManager != NULL)
+         ? (*_drawableClippingManager->GetClippingContextListForDraw())[drawableIndex]
+         : NULL;
 --- a/Framework/Rendering/Vulkan/CubismRenderer_Vulkan.hpp
 +++ b/Framework/Rendering/Vulkan/CubismRenderer_Vulkan.hpp
 @@ -433,7 +433,7 @@
