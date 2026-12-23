@@ -7012,7 +7012,16 @@ int main(int argc, char **argv) {
             }
         }
 
+        /* 每帧完整清屏前重置视口/缩放/裁剪：上一帧的 UI/缩略图/文字裁剪
+           状态若残留（Vulkan 渲染器尤其明显），RenderClear 只会清一部分，
+           旧立绘/旧画面就会残留在新帧上。 */
+        SDL_SetRenderScale(g_ren, 1.0f, 1.0f);
+        SDL_SetRenderViewport(g_ren, NULL);
+        SDL_SetRenderClipRect(g_ren, NULL);
         SDL_SetRenderTarget(g_ren, g_frame_tex);
+        SDL_SetRenderScale(g_ren, 1.0f, 1.0f);
+        SDL_SetRenderViewport(g_ren, NULL);
+        SDL_SetRenderClipRect(g_ren, NULL);
         SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
         SDL_RenderClear(g_ren);
         draw_background();
@@ -7314,6 +7323,9 @@ int main(int argc, char **argv) {
         draw_flash_overlay();
         /* present the offscreen 1280x720 frame (with optional shake offset) */
         SDL_SetRenderTarget(g_ren, NULL);
+        SDL_SetRenderScale(g_ren, 1.0f, 1.0f);
+        SDL_SetRenderViewport(g_ren, NULL);
+        SDL_SetRenderClipRect(g_ren, NULL);
         SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
         SDL_RenderClear(g_ren);
         float shx = 0, shy = 0;
