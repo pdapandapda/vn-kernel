@@ -18,7 +18,7 @@ mkdir -p "$BUILD" "$OUT"
 CFLAGS="-O2 -D__SWITCH__ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -I$DEVKITPRO/libnx/include"
 CFLAGS+=" $(PKG_CONFIG_LIBDIR=$PORTLIBS/lib/pkgconfig $PC --cflags sdl3 sdl3-ttf vorbisfile libavformat libavcodec libswscale libswresample libavutil)"
 LIBS=$(PKG_CONFIG_LIBDIR=$PORTLIBS/lib/pkgconfig $PC --libs sdl3 sdl3-ttf vorbisfile libavformat libavcodec libswscale libswresample libavutil \
-    | sed 's,-L/home/pda/switch-portlibs/prefix/lib,,g; s,-lEGL -lglapi -ldrm_nouveau,,g')
+    | sed 's,-lEGL -lglapi -ldrm_nouveau,,g')
 
 SRC="main.c engine.c grpimg.c ui_assets.c cfg.c audio.c debug.c patch.c movie.c iconv_switch.c"
 for f in $SRC; do

@@ -24,7 +24,11 @@ YURIS_DIR  := $(ROOT)/kernels/yuris
 SIGLUS_DIR := $(ROOT)/kernels/siglus
 ARTEMIS_DIR := $(ROOT)/kernels/artemis
 
-.PHONY: all kernels frontend lune advhd krkr krkr-exe yuris siglus artemis vnrun-switch lune-switch advhd-switch artemis-switch krkr-switch siglus-switch switch-kernels switch clean install uninstall sync-upstream
+.PHONY: all kernels frontend lune advhd krkr krkr-exe yuris siglus artemis vnrun-switch lune-switch advhd-switch artemis-switch krkr-switch siglus-switch switch-kernels switch switch-portlibs clean install uninstall sync-upstream
+
+# Switch 自编依赖（SDL3/ttf/image、plutovg、mesa-switch GL/VK）源码构建并装入 portlibs
+switch-portlibs:
+	bash $(ROOT)/scripts/build_switch_portlibs.sh
 
 # Switch 统一前端 vnrun（launcher NRO）: build/switch/vnrun_switch.nro
 vnrun-switch:

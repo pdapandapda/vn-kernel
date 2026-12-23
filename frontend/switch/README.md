@@ -40,13 +40,25 @@ sdmc:/switch/vnrun/kernels/<id>.nro
 
 1. devkitPro：`switch-dev`（devkitA64 + libnx + switch-cmake + switch-tools）。
 2. Switch portlibs（装到 `/opt/devkitpro/portlibs/switch`）：
-   - SDL3-Switch：`SnepOMatic/SDL3-Switch` 分支 `develop/switch-sdl-3.4.0`（静态库）
-   - SDL3_ttf 3.3.0、SDL3_image 3.2.6（静态库，附带 freetype/harfbuzz/png/zlib 等）
-   - ffmpeg 7.1、libvorbis / libogg / libopus、libpng、libjpeg-turbo、libwebp 等 DKP 包
-   - mesa-switch：上游 `danfromtico/mesa-switch` main + `pdapandapda/mesa-switch`
-     `fix/switch-docker-nvk-rust-cross` 的 Docker/NVK 修复（已 rebase 到上游）：
-     OpenGL/EGL 由 `build-opengl.sh` 生成，NVK `libvulkan.a` 由 `build-switch.sh`（Docker）生成。
+   - 官方包统一用 `dkp-pacman` 安装：`switch-ffmpeg switch-freetype switch-harfbuzz
+     switch-libfribidi switch-libass switch-libpng switch-libjpeg-turbo switch-libwebp
+     switch-libogg switch-libvorbis switch-libopus switch-opusfile switch-libexpat
+     switch-liblzma switch-libvpx switch-libtheora switch-oniguruma switch-glm
+     switch-zstd switch-zlib switch-bzip2 switch-dav1d` 等。
+   - 无官方包的自编库可一键源码构建/安装：
+     `make switch-portlibs`（`scripts/build_switch_portlibs.sh`，可用 `SKIP_MESA=1` 跳过 Docker 的 mesa）：
+     - SDL3：`SnepOMatic/SDL3-Switch` 分支 `develop/switch-sdl-3.4.0` @ `b1274bd`（静态库）
+     - SDL3_ttf @ `878ed6c`、SDL3_image @ `d78dd65`（静态库）
+     - mesa-switch：`pdapandapda/mesa-switch` 分支 `fix/switch-docker-nvk-rust-cross-rebased`
+       @ `130dd565c8b`（上游 `danfromtico/mesa-switch` main 之上 rebase 的 Docker/NVK 修复）；
+       OpenGL/EGL 由 `build-opengl.sh` 生成，NVK `libvulkan.a` 由 Docker `build-switch.sh` 生成
+     - Switch 版 plutovg（`kernels/krkr/third_party/plutovg` 构建）与占位 `libglad.a`
 3. siglus 内核额外需要 `rustup toolchain install nightly-2026-01-20 --component rust-src`。
+
+Linux 与 Switch 共用本仓库：Linux 打包含 `make all`（+ `make install`），Switch 为
+`make switch`（= `vnrun-switch` + `switch-kernels`，输出到 `build/switch/`）；
+各内核的 Switch 适配修改已推送到对应 GitHub 远端（advhd-emu、lune-emu、artemis-compat、
+krkrsdl3、krkrsdl3_build_nx、siglus_rs）。
 
 ## 已做的移植改动
 

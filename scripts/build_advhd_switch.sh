@@ -18,7 +18,7 @@ mkdir -p "$BUILD/obj" "$BUILD/lua" "$OUT"
 BASE="-O2 -D__SWITCH__ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -I$DEVKITPRO/libnx/include -I$DIR/src"
 PCFLAGS=$(PKG_CONFIG_LIBDIR=$PORTLIBS/lib/pkgconfig $PC --cflags sdl3 sdl3-image sdl3-ttf vorbisfile libavformat libavcodec libavutil libswscale libswresample libpng)
 LIBS=$(PKG_CONFIG_LIBDIR=$PORTLIBS/lib/pkgconfig $PC --libs sdl3 sdl3-image sdl3-ttf vorbisfile libavformat libavcodec libavutil libswscale libswresample libpng \
-    | sed 's,-L/home/pda/switch-portlibs/prefix/lib,,g; s,-lEGL -lglapi -ldrm_nouveau,,g')
+    | sed 's,-lEGL -lglapi -ldrm_nouveau,,g')
 
 LUA="$DIR/third_party/lua-5.3.6/src"
 for f in "$LUA"/*.c; do
