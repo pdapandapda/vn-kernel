@@ -50,6 +50,17 @@ extern "C" void userAppExit(void)
     socketExit();
     if (g_vn_romfs_ok) { romfsExit(); g_vn_romfs_ok = 0; }
 }
+extern "C" void __appExit(void)
+{
+    if (g_vn_romfs_ok) { romfsExit(); g_vn_romfs_ok = 0; }
+    fsdevUnmountAll();
+    fsExit();
+    timeExit();
+    hidExit();
+    appletExit();
+    smExit();
+    socketExit();
+}
 
 /* Return to the vnrun frontend after the game exits: hbmenu's loader chain-
    loads whatever envSetNextLoad() names once the current NRO ends. */
@@ -1007,10 +1018,9 @@ int main(int argc, char **argv) {
     engine->FinishAcceptance("linux host");
     const int exit_code = engine->exit_code;
 #ifdef __SWITCH__
-    /* Return to vnrun and exit through libnx; skip GL/SDL/audio teardown
-       destructors whose order is fragile once the applet is shutting down. */
+    /* Point the loader at vnrun, then run the full GL / SDL / audio teardown
+       before returning from main. */
     vn_switch_return_to_frontend(argc > 0 ? argv[0] : nullptr);
-    _exit(0);
 #endif
     g_engine = nullptr;
     engine.reset();  // shutdown compositor GL while the context is current

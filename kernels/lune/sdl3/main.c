@@ -34,11 +34,8 @@
 #undef Event
 static int g_vn_romfs_ok = 0;
 
-/* Diagnostic override of libnx's weak __appExit: perform the same teardown
-   steps with a log line after each one so we can see exactly which step
-   (fsExit / timeExit / hidExit / appletExit / smExit / loader return) fails
-   on hardware.  socketExit is moved to the very end so nxlink stderr stays
-   connected for the whole trace. */
+/* libnx exit cleanup: keep the socket open until the very end so nxlink
+   stderr stays connected while the other services are shut down. */
 void __appExit(void)
 {
     lune_logf("[exit] __appExit begin\n");
@@ -7720,9 +7717,9 @@ int main(int argc, char **argv) {
        Skipping SDL/GPU/audio teardown avoids crash-prone destructors at end
        of applet lifetime; the OS reclaims those resources on process exit. */
     lune_logf("[nx] exit: loop finished, returning to frontend\n");
-    vn_switch_return_to_frontend(argc > 0 ? argv[0] : NULL);
-    lune_logf("[nx] exit: calling _exit(0)\n");
-    _exit(0);
+    {
+        vn_switch_return_to_frontend(argc > 0 ? argv[0] : NULL);
+    }
 #endif
     audio_shutdown();
     capture_free_all();

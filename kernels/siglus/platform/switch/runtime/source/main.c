@@ -18,6 +18,18 @@ void userAppExit(void) {
         g_vn_romfs_mounted = 0;
     }
 }
+void __appExit(void) {
+    if (g_vn_romfs_mounted) {
+        romfsExit();
+        g_vn_romfs_mounted = 0;
+    }
+    fsdevUnmountAll();
+    fsExit();
+    timeExit();
+    hidExit();
+    appletExit();
+    smExit();
+}
 
 /* Return to the vnrun frontend after the game exits: hbmenu's loader chain-
    loads whatever envSetNextLoad() names once the current NRO ends. */
@@ -484,10 +496,13 @@ int main(int argc, char** argv) {
         if (g_vn_romfs_mounted) { romfsExit(); g_vn_romfs_mounted = 0; }
         return 1;
     }
-    /* Normal game exit: persist the global save, return to vnrun and exit
-       through libnx without tearing down deko3d/audren/Rust objects (the OS
-       reclaims them; teardown at applet exit was crashing). */
+    /* Normal game exit: persist the global save, point the loader at vnrun,
+       then run the full engine/audio/GPU teardown before returning from main. */
     siglus_switch_engine_flush(engine);
+    siglus_switch_engine_destroy(engine);
+    exit_audio();
+    siglus_gpu_exit();
     vn_switch_return_to_frontend(argc > 0 ? argv[0] : NULL);
-    _exit(0);
+    if (g_vn_romfs_mounted) { romfsExit(); g_vn_romfs_mounted = 0; }
+    return 0;
 }
