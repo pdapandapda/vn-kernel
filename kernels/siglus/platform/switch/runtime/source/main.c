@@ -256,7 +256,35 @@ static const char* select_game_root_arg(int argc, char** argv) {
     return select_game_root();
 }
 
+static int argv0_has_debug_tag(const char* a0) {
+    if (!a0) return 0;
+    const char* b = a0;
+    for (const char* p = a0; *p; ++p)
+        if (*p == '/' || *p == '\\') b = p + 1;
+    for (const char* p = b; *p; ++p) {
+        const char* q = p; const char* d = "debug";
+        while (*q && *d) {
+            char c = *q;
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            if (c != *d) break;
+            ++q; ++d;
+        }
+        if (!*d) return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    /* NRO 文件名带 debug 后缀（siglus-debug.nro）开启引擎调试日志，
+       普通 siglus.nro 保持安静（仅错误）。 */
+    {
+        int dbg = argv0_has_debug_tag(argc > 0 ? argv[0] : NULL);
+        const char* ev = getenv("VN_DEBUG");
+        if (ev && *ev && atoi(ev)) dbg = 1;
+        setenv("VN_DEBUG", dbg ? "1" : "0", 1);
+        if (dbg) setenv("RUST_LOG", "info", 0);
+        else unsetenv("RUST_LOG");
+    }
     /* libnx's default __appInit has already called fsInitialize() and
      * fsdevMountSdmc() before main. Mount the NRO payload only after that
      * startup path has completed, and never hide a mount failure. */

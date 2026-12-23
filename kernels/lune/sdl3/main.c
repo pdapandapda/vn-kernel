@@ -488,6 +488,7 @@ static const Event *g_ui_ev;
 static int g_ui_have;
 static int save_any_exists(void);
 static int title_menu_state(const Event *ev, int have);
+static int ext_twb_allowed(const Event *ev, int have);
 static int ui_action_visible(const char *action) {
     if (!action) return 0;
     if (strcasecmp(action, "VOICE") == 0)
@@ -4453,8 +4454,12 @@ static void ui_action(const char *action, Event *ev, int *have, int *sel,
         if (*have && ev->type == EV_TEXT && ev->voice[0])
             audio_on_sound(SND_VOICE_PLAY, ev->voice, 0);
     } else if (strcasecmp(action, "BACKLOG") == 0) {
-        g_log_open = 1;
-        g_log_page = 0;
+        /* Startup info / title / system-screen / status overlay contexts must
+           not open the backlog. */
+        if (ext_twb_allowed(ev, *have)) {
+            g_log_open = 1;
+            g_log_page = 0;
+        }
     } else if (strcasecmp(action, "CLOSE") == 0) {
         g_text_hidden = !g_text_hidden;
     }
@@ -6199,8 +6204,36 @@ static void draw_fx_scroll_top(Uint64 now) {
     SDL_RenderTexture(g_ren, ft->tex, NULL, &dst);
 }
 
+static int argv0_has_debug_tag(const char *a0) {
+    if (!a0) return 0;
+    const char *b = a0;
+    for (const char *p = a0; *p; p++)
+        if (*p == '/' || *p == '\\') b = p + 1;
+    for (const char *p = b; p[0]; p++) {
+        const char *q = p, *d = "debug";
+        while (*q && *d) {
+            char c = *q;
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            if (c != *d) break;
+            q++; d++;
+        }
+        if (!*d) return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
 #ifdef __SWITCH__
+    /* NRO 文件名后缀选择诊断开关：lune-debug.nro / lune_debug.nro 输出完整
+       调试日志（nxlink stderr + trace）；普通 lune.nro 为干净版，仅保留错误。 */
+    {
+        int dbg = argv0_has_debug_tag(argc > 0 ? argv[0] : NULL);
+        const char *ev = getenv("VN_DEBUG");
+        if (ev && *ev && atoi(ev)) dbg = 1;
+        setenv("VN_DEBUG", dbg ? "1" : "0", 1);
+        if (dbg) { setenv("SIM_DEBUG", "1", 1); setenv("SIM_TRACE", "1", 1); }
+        else { unsetenv("SIM_DEBUG"); unsetenv("SIM_TRACE"); }
+    }
     Result rRomfs = romfsInit();
     if (R_FAILED(rRomfs))
         lune_logf("[nx] romfsInit failed: 0x%08x\n", rRomfs);
@@ -6436,10 +6469,15 @@ int main(int argc, char **argv) {
                 if (tt < g_load_trans_t0 + (Uint64)LTRANS_TOTAL_MS) continue;
                 g_load_trans_active = 0;
             }
-            /* G20/0008 title scroll covers the title menu: ignore input until
-               the effect finishes (like the original opening). */
+            /* G20/0008 title scroll covers the title menu: left click skips
+               the opening scroll, other input is ignored until it finishes. */
             if (fx_is_scroll()) {
                 if (e.type == SDL_EVENT_QUIT) running = 0;
+                else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+                         e.button.button == SDL_BUTTON_LEFT) {
+                    vm_fx_end();
+                    g_fx_shown[0] = 0;
+                }
                 continue;
             }
             if (!g_confirm_kind && (vm_charaview_active() || g_cv_open)) { charaview_event(&e); continue; }
@@ -6547,6 +6585,7 @@ int main(int argc, char **argv) {
                 g_mouse_x = e.wheel.mouse_x; g_mouse_y = e.wheel.mouse_y;
                 dbg_input("WHEEL %+.1f @ (%.0f, %.0f)", (double)e.wheel.y, e.wheel.mouse_x, e.wheel.mouse_y);
                 if (!g_sl_open && !g_log_open && !g_sys_open && !extra_ui_active() && have &&
+                    !g_before_title && !title_menu_state(&ev, have) &&
                     (ev.type == EV_TEXT || ev.type == EV_WAIT)) {
                     if (g_set_bwheel == 0 && e.wheel.y > 0) { g_log_open = 1; g_log_page = 0; }
                     else if (g_set_bwheel != 0 && e.wheel.y > 0) {
@@ -6621,7 +6660,7 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (k == SDLK_L) {
-                    if (extra_ui_active()) continue;
+                    if (!ext_twb_allowed(&ev, have)) continue;
                     g_log_open = 1; g_log_page = 0; continue;
                 }
                 if (have && ev.type == EV_INHERIT_LOAD) {
@@ -6839,7 +6878,7 @@ int main(int argc, char **argv) {
                     g_side_pressed = 1;
                     side_menu_click();
                     ui_handled = 1;
-                } else if (have && !extra_ui_active() &&
+                } else if (ext_twb_allowed(&ev, have) &&
                            (ev.type == EV_TEXT || ev.type == EV_CHOICE ||
                             ev.type == EV_MENU || ev.type == EV_WAIT)) {
                     for (int bi = 0; bi < g_bar_n; bi++) {

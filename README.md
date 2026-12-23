@@ -215,6 +215,13 @@ vnrun "/mnt/E/PC/lilith/akunoonnakanbu"                # → artemis（root.pfs�
   需要更深日志时可在调用 `vnrun-debug` 前显式设置 `YU_LOG=debug` / `RUST_LOG=debug`；
 - 各内核单独运行（不经过 vnrun）时未设置 `VN_DEBUG`，保持各自原有默认行为。
 
+Switch NRO 同样用文件名后缀切换：保持原名（`lune.nro` / `advhd.nro` / `krkr.nro` /
+`artemis.nro` / `siglus.nro` / `vnrun_switch.nro`）为干净版；复制成
+`lune-debug.nro`、`advhd-debug.nro`、`krkr-debug.nro`、`artemis-debug.nro`、
+`siglus-debug.nro`、`vnrun-debug.nro` 后启动即自动打开对应内核（或前端）的调试日志，
+无需另编调试版 NRO。`vnrun-debug.nro` 会优先加载同目录/kernels 下的 `<id>-debug.nro`，
+找不到时退回普通内核 NRO 并把 `VN_DEBUG=1` 传给内核。
+
 ## 渲染后端与优先级（lune / advhd / krkr）
 
 这三个内核自动选择渲染后端时使用同一优先级，并在失败时按同一顺序向下回退：

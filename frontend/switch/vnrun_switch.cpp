@@ -230,6 +230,26 @@ static bool IsLaunchableFile(const char *name)
 // ---------------------------------------------------------------------------
 
 static std::string g_self_dir; // directory of vnrun.nro (from argv[0]), may be empty
+static bool g_vnrun_debug;    // launched as vnrun-debug.nro: chainload kernel debug NRO
+
+static bool NameHasDebugTag(const char *a0)
+{
+    if (!a0) return false;
+    const char *b = a0;
+    for (const char *p = a0; *p; ++p)
+        if (*p == '/' || *p == '\\') b = p + 1;
+    for (const char *p = b; *p; ++p) {
+        const char *q = p, *d = "debug";
+        while (*q && *d) {
+            char c = *q;
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            if (c != *d) break;
+            ++q; ++d;
+        }
+        if (!*d) return true;
+    }
+    return false;
+}
 
 static void LogLine(const char *fmt, ...)
 {
@@ -244,6 +264,16 @@ static std::string FindKernelNro(const KernelDesc *k)
 {
     std::vector<std::string> cand;
     std::string id = k->id;
+    if (g_vnrun_debug) {
+        /* prefer <id>-debug.nro next to the normal kernel NRO */
+        if (!g_self_dir.empty()) {
+            cand.push_back(g_self_dir + "/kernels/" + id + "-debug.nro");
+            cand.push_back(g_self_dir + "/" + id + "-debug.nro");
+        }
+        cand.push_back("sdmc:/switch/vnrun/kernels/" + id + "-debug.nro");
+        cand.push_back("sdmc:/switch/vnrun/" + id + "-debug.nro");
+        cand.push_back("sdmc:/switch/" + id + "-debug.nro");
+    }
     if (!g_self_dir.empty()) {
         cand.push_back(g_self_dir + "/kernels/" + id + ".nro");
         cand.push_back(g_self_dir + "/" + id + ".nro");
@@ -446,8 +476,13 @@ static int RunFrontend(int argc, char **argv)
         std::string a0 = argv[0];
         size_t slash = a0.find_last_of('/');
         if (slash != std::string::npos) g_self_dir = a0.substr(0, slash);
+        g_vnrun_debug = NameHasDebugTag(argv[0]);
     }
-    LogLine("[vnrun] start self_dir=%s argc=%d", g_self_dir.c_str(), argc);
+    /* Forward the debug switch to the chain-loaded kernel NRO as well; a
+       kernel NRO whose own filename has the -debug suffix always logs. */
+    setenv("VN_DEBUG", g_vnrun_debug ? "1" : "0", 1);
+    LogLine("[vnrun] start self_dir=%s argc=%d debug=%d", g_self_dir.c_str(), argc,
+            g_vnrun_debug ? 1 : 0);
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         LogLine("[vnrun] SDL_Init failed: %s", SDL_GetError());

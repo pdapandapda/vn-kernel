@@ -1620,3 +1620,24 @@ EXTRA 属于全屏自定义 UI：EXTRA 菜单（脚本 `view` 的 EV_MENU）、C
   - 42.0s：卷动仍在进行（接近顶部、无 logo/菜单）；43.4s（超过 30.464s）：露出
     `title2` + 标题 logo/菜单，与参考录屏 33.86s→34.1s 的时序/画面一致；
   - 其它作品 `巨乳エルフ母娘催眠` 的 mode 1 `G20/0008 fm_003_0001` 路径不受影响。
+
+
+## 标题卷动点击跳过、backlog 禁用场景与统一调试开关 (v3.51)
+
+- **标题开场卷动可点击跳过**：`G20/0008` mode 2 卷动期间，鼠标左键按下即调用
+  `vm_fx_end()` 结束特效层并露出当前背景/标题菜单（同一次点击被消费），其余输入
+  继续屏蔽；触摸点击在 Switch 上同样被转换为鼠标左键事件，因此也生效。
+- **backlog（回想）禁用场景**：
+  - 根据原版行为，启动 info/attention 画面（`g_before_title`）、标题画面
+    （`title_menu_state`）、SYSTEM 画面打开时（`g_sys_open`）、状态/info 浮层
+    （`EV_STATUS`）均不允许打开 backlog；
+  - `ui_action("BACKLOG")` 统一改用 `ext_twb_allowed()` 守卫；键盘 `L` 与鼠标滚轮
+    上滚打开 backlog 增加 `g_before_title` / `title_menu_state` 判断；底部工具栏
+    点击循环也改用 `ext_twb_allowed()`，避免标题/启动 info 画面下误触隐藏按钮；
+  - 实测：2.6s info 画面注入 `key:l@1500` 仍停留在免责声明画面；标题画面注入 `L`
+    仍停留标题画面。
+- **调试开关统一**：`VN_DEBUG=1`（vnrun-debug 或 NRO 文件名含 `debug`）打开
+  `lune_logf()` 全部诊断输出（`[render]`/`[nx]`/`[SW_PAD]`/`[CURSOR]`/`[diag]` 等）
+  以及 `SIM_TRACE` 跟踪；`VN_DEBUG=0`（干净 vnrun / 普通 NRO）仅保留致命错误。
+  `lune_logf()` 在 debug.c 中集中实现，所有原 `fprintf(stderr, ...)` 诊断输出已迁移，
+  致命启动错误（SDL 初始化/窗口/字体/配置/vm 初始化失败）仍直接输出到 stderr。

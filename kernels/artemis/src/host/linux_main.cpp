@@ -717,7 +717,35 @@ void OnKey(GLFWwindow *, int key, int, int action, int) {
 
 } // namespace
 
+static bool argv0_has_debug_tag(const char *a0) {
+    if (!a0) return false;
+    const char *b = a0;
+    for (const char *p = a0; *p; ++p)
+        if (*p == '/' || *p == '\\') b = p + 1;
+    for (const char *p = b; *p; ++p) {
+        const char *q = p, *d = "debug";
+        while (*q && *d) {
+            char c = *q;
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            if (c != *d) break;
+            ++q; ++d;
+        }
+        if (!*d) return true;
+    }
+    return false;
+}
+
 int main(int argc, char **argv) {
+#ifdef __SWITCH__
+    /* NRO 文件名带 debug 后缀（artemis-debug.nro）开启全部诊断日志，
+       普通 artemis.nro 仅输出警告/错误。 */
+    {
+        int dbg = argv0_has_debug_tag(argc > 0 ? argv[0] : nullptr) ? 1 : 0;
+        const char *ev = std::getenv("VN_DEBUG");
+        if (ev && *ev && std::atoi(ev)) dbg = 1;
+        setenv("VN_DEBUG", dbg ? "1" : "0", 1);
+    }
+#endif
     if (argc < 2 || std::strcmp(argv[1], "--help") == 0) {
         std::fprintf(stderr,
                      "usage: artemis-linux <game-dir|pack.pfs> [--os windows|android]\n"

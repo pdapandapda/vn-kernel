@@ -34,8 +34,7 @@ void lune_logf(const char *fmt, ...)
 }
 
 int dbg_init(void) {
-#if defined(DEBUG_BUILD) || defined(__SWITCH__)
-    /* Switch NROs rely on nxlink stderr logs for field debugging. */
+#ifdef DEBUG_BUILD
     g_on = 1;
 #else
     g_on = 0;
