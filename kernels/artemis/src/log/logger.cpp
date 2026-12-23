@@ -1,6 +1,7 @@
 #include "log/logger.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 
 #if defined(__ANDROID__)
@@ -30,6 +31,18 @@ constexpr unsigned int kOhosLogDomain = 0x0207;
 
 std::mutex g_sink_mutex;
 LogSink g_sink;
+
+/* VN_DEBUG exported by vnrun: 1 = all diagnostics (vnrun-debug), 0 = warn/
+   error only (clean vnrun, suppresses the per-tag trace flood emitted at
+   INFO).  Standalone runs keep the compile-time kMinLogLevel. */
+int MinLevel() {
+    static const int level = [] {
+        const char *vnd = std::getenv("VN_DEBUG");
+        if (vnd && *vnd) return std::atoi(vnd) != 0 ? (int)kLogDebug : (int)kLogWarn;
+        return (int)kMinLogLevel;
+    }();
+    return level;
+}
 } // namespace
 
 void SetLogSink(LogSink sink) {
@@ -38,7 +51,7 @@ void SetLogSink(LogSink sink) {
 }
 
 void Log(int level, const std::string &msg) {
-    if (level < kMinLogLevel || level > kLogError) return; // filtered + engine parity
+    if (level < MinLevel() || level > kLogError) return; // filtered + engine parity
 #if defined(__ANDROID__)
     int prio = (level <= kLogInfo) ? ANDROID_LOG_INFO
              : (level == kLogWarn) ? ANDROID_LOG_WARN

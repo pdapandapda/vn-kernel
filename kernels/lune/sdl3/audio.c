@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "patch.h"
+#include "debug.h"
 #include <SDL3/SDL.h>
 #include <vorbis/vorbisfile.h>
 #include <stdio.h>
@@ -370,7 +371,7 @@ static int16_t *load_named(SndPac **pacs, int np, const char *name, size_t *fram
 static void bgm_play(const char *name) {
     if (g_bgm_on && ci_ncmp(g_bgm_name, name, 31) == 0) return; /* same track keeps playing */
     int idx = pac_find(&g_mus, name);
-    if (idx < 0) { if (g_trace) fprintf(stderr, "[audio] missing BGM %s\n", name); return; }
+    if (idx < 0) { if (g_trace) lune_logf("[audio] missing BGM %s\n", name); return; }
     size_t len = 0;
     uint8_t *blob = pac_read(&g_mus, idx, &len);
     if (!blob) return;
@@ -388,7 +389,7 @@ static void bgm_play(const char *name) {
     g_bgm_on = 1;
     snprintf(g_bgm_name, sizeof(g_bgm_name), "%s", name);
     if (g_trace) {
-        fprintf(stderr, "[audio] BGM %s data=%zu bytes (%.1fs) loop=%zu\n",
+        lune_logf("[audio] BGM %s data=%zu bytes (%.1fs) loop=%zu\n",
                 name, g_bgm_bytes, (double)g_bgm_bytes / (OUT_RATE * 4.0), g_bgm_loop_bytes);
     }
 }
@@ -481,11 +482,11 @@ static void se_play(const char *name, int is_voice, int generic) {
     }
     PcmEnt *ce = pcm_get(order, np, name);
     if (!ce) {
-        if (g_trace) fprintf(stderr, "[audio] missing %s %s\n", is_voice ? "VOICE" : "SE", name);
+        if (g_trace) lune_logf("[audio] missing %s %s\n", is_voice ? "VOICE" : "SE", name);
         return;
     }
     if (g_trace) {
-        fprintf(stderr, "[audio] %s %s frames=%zu (%.2fs)%s\n",
+        lune_logf("[audio] %s %s frames=%zu (%.2fs)%s\n",
                 is_voice ? "VOICE" : "SE", name, ce->frames,
                 (double)ce->frames / OUT_RATE, ce->refs > 0 ? " [cached]" : "");
     }
@@ -502,7 +503,7 @@ static void se_play(const char *name, int is_voice, int generic) {
         int hc = hse_category(name);
         if (hc >= 0) {
             if (!g_hse_on[hc]) {
-                if (g_trace) fprintf(stderr, "[audio] HSE suppressed cat=%d %s\n", hc, name);
+                if (g_trace) lune_logf("[audio] HSE suppressed cat=%d %s\n", hc, name);
                 return;
             }
             cat = 1;
@@ -699,7 +700,7 @@ int audio_init(const char *srp_pac_path) {
     if (patch_resolve("vic.pac", path, sizeof(path))) pac_open(&g_vic, path);
     if (patch_resolve("vic_2.pac", path, sizeof(path))) pac_open(&g_vic2, path);
     if (g_trace) {
-        fprintf(stderr, "[audio] pacs mus=%d se=%d sse=%d vic=%d vic2=%d\n",
+        lune_logf("[audio] pacs mus=%d se=%d sse=%d vic=%d vic2=%d\n",
                 g_mus.valid, g_se.valid, g_sse.valid, g_vic.valid, g_vic2.valid);
     }
     if (!SDL_WasInit(SDL_INIT_AUDIO)) SDL_InitSubSystem(SDL_INIT_AUDIO);
@@ -710,16 +711,16 @@ int audio_init(const char *srp_pac_path) {
     g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
     if (g_stream) {
         SDL_ResumeAudioStreamDevice(g_stream);
-        if (g_trace) fprintf(stderr, "[audio] output %d Hz stereo s16\n", OUT_RATE);
+        if (g_trace) lune_logf("[audio] output %d Hz stereo s16\n", OUT_RATE);
     } else {
-        fprintf(stderr, "[audio] no playback device: %s\n", SDL_GetError());
+        lune_logf("[audio] no playback device: %s\n", SDL_GetError());
     }
     return 1;
 }
 
 void audio_shutdown(void) {
     if (g_stat) {
-        fprintf(stderr, "[audio] mixed %llu frames peak=%d\n",
+        lune_logf("[audio] mixed %llu frames peak=%d\n",
                 (unsigned long long)g_mix_frames, g_peak);
     }
     bgm_stop();

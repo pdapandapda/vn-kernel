@@ -37,6 +37,11 @@ void dbg_click(float x, float y, int button);
 void dbg_trace(const char *script, int ip, int g, int op, const char *arg);
 void dbg_logf(const char *tag, const char *fmt, ...);
 
+/* Diagnostics printf (lune_logf): prints only in debug mode — DEBUG_BUILD,
+   SIM_DEBUG/SIM_TRACE, or VN_DEBUG=1 (vnrun-debug).  Quiet in clean vnrun
+   (VN_DEBUG=0).  Fatal errors use plain fprintf(stderr, ...). */
+void lune_logf(const char *fmt, ...);
+
 int  dbg_input_count(void);
 const DbgLine  *dbg_input_at(int i);    /* 0 = newest */
 int  dbg_click_count(void);

@@ -266,7 +266,7 @@ static void load_transition_begin(SDL_Texture *snap) {
     g_load_trans_active = 1;
     g_load_trans_t0 = SDL_GetTicks();
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[loadtrans] start dur=%dms\n", LTRANS_TOTAL_MS);
+        lune_logf("[loadtrans] start dur=%dms\n", LTRANS_TOTAL_MS);
 }
 
 /* Build composite frame into g_load_trans_comp; returns it while active. */
@@ -356,7 +356,7 @@ static void on_vm_capture(int slot) {
     e->t.w = w; e->t.h = h;
     e->t.cw = WIN_W; e->t.ch = WIN_H;
     e->t.px = 0; e->t.py = 0; e->t.pt = 0;
-    if (getenv("SIM_TRACE")) fprintf(stderr, "[capture] slot=%d %dx%d\n", slot, w, h);
+    if (getenv("SIM_TRACE")) lune_logf("[capture] slot=%d %dx%d\n", slot, w, h);
 }
 
 typedef struct { char action[32]; int x, y, w, h, sx, sy; } BarBtn;
@@ -631,7 +631,7 @@ static void draw_text_cached(TTF_Font *font, const char *s, float x, float y, SD
     }
     g_txt_misses++;
 #ifdef __SWITCH__
-    fprintf(stderr, "[txt] miss t=%llu %s\n", (unsigned long long)SDL_GetTicks(), s);
+    lune_logf("[txt] miss t=%llu %s\n", (unsigned long long)SDL_GetTicks(), s);
 #endif
     SDL_Surface *surf = TTF_RenderText_Blended(font, s, 0, col);
     if (!surf) return;
@@ -750,7 +750,7 @@ static void load_vulgar_words(void) {
         g_vulgar_word_n++;
     }
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[vulgar] words=%d\n", g_vulgar_word_n);
+        lune_logf("[vulgar] words=%d\n", g_vulgar_word_n);
 }
 static int vulgar_mark_line(const char *line, unsigned char *mark, int len) {
     if (len <= 0) return 0;
@@ -909,7 +909,7 @@ static float draw_wrapped_impl(const char *text, float x, float y, float maxw,
                                 SDL_GetRenderScale(g_ren, &sx, &sy);
                                 int lw = 0, lh2 = 0;
                                 TTF_GetStringSize(g_font, hit->lines[i], 0, &lw, &lh2);
-                                fprintf(stderr, "[txt] rev=%d/%d pw=%d linew=%d clip=%d,%d,%d,%d scale=%.2f,%.2f\n",
+                                lune_logf("[txt] rev=%d/%d pw=%d linew=%d clip=%d,%d,%d,%d scale=%.2f,%.2f\n",
                                         remain, lc, pw, lw, clip.x, clip.y, clip.w, clip.h, sx, sy);
                             }
                         }
@@ -1019,7 +1019,7 @@ static int load_fonts(void) {
     g_font_dialog_btn = TTF_OpenFont(serifp, 26.0f);
     if (!g_font_dialog_btn) g_font_dialog_btn = g_font_slot;
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[font] preset=%d path=%s size=%.2f\n",
+        lune_logf("[font] preset=%d path=%s size=%.2f\n",
                 idx, g_font_path, (double)fs * (double)scale);
     return 1;
 }
@@ -1817,7 +1817,7 @@ static void mapmenu_activate(const char *a) {
     } else if (strcasecmp(a, "EXIT") == 0) {
         confirm_open(1);
     }
-    if (getenv("SIM_TRACE")) fprintf(stderr, "[mapmenu] click %s\n", a);
+    if (getenv("SIM_TRACE")) lune_logf("[mapmenu] click %s\n", a);
 }
 
 static void draw_map_menu_bar(void) {
@@ -1901,11 +1901,11 @@ static void display_cfg_load(void) {
         g_wres[g_wres_n++] = (WinRes){ w, h };
     }
     if (getenv("SIM_TRACE")) {
-        fprintf(stderr, "[display] N modes=%d", g_nres_n);
-        for (int i = 0; i < g_nres_n; i++) fprintf(stderr, " %dx%d", g_nres[i].w, g_nres[i].h);
-        fprintf(stderr, " | W modes=%d", g_wres_n);
-        for (int i = 0; i < g_wres_n; i++) fprintf(stderr, " %dx%d", g_wres[i].w, g_wres[i].h);
-        fprintf(stderr, "\n");
+        lune_logf("[display] N modes=%d", g_nres_n);
+        for (int i = 0; i < g_nres_n; i++) lune_logf(" %dx%d", g_nres[i].w, g_nres[i].h);
+        lune_logf(" | W modes=%d", g_wres_n);
+        for (int i = 0; i < g_wres_n; i++) lune_logf(" %dx%d", g_wres[i].w, g_wres[i].h);
+        lune_logf("\n");
     }
 }
 
@@ -1945,7 +1945,7 @@ static void display_apply(void) {
         int ww = 0, wh = 0, ow = 0, oh = 0;
         SDL_GetWindowSize(g_win, &ww, &wh);
         SDL_GetCurrentRenderOutputSize(g_ren, &ow, &oh);
-        fprintf(stderr, "[display] mode=%s group=%s idx=%d res=%dx%d fullscreen=%d window=%dx%d output=%dx%d\n",
+        lune_logf("[display] mode=%s group=%s idx=%d res=%dx%d fullscreen=%d window=%dx%d output=%dx%d\n",
                 g_set_screen_full ? "fullscreen" : "window",
                 g_set_screen_group == 0 ? "normal" : "wide",
                 g_set_screen_group == 0 ? g_set_nsmode : g_set_wsmode,
@@ -2404,7 +2404,7 @@ static void system_activate(const SysHit *h) {
     }
     settings_save();
     sync_user_cfg();
-    if (getenv("SIM_TRACE")) fprintf(stderr, "[system] click %s row=%d col=%d idx=%d\n", p, row, col, h->idx);
+    if (getenv("SIM_TRACE")) lune_logf("[system] click %s row=%d col=%d idx=%d\n", p, row, col, h->idx);
     (void)setting_group_active;
 }
 
@@ -2938,10 +2938,10 @@ static int inherit_load_prepare(void) {
     closedir(d);
     qsort(g_inh_load, (size_t)g_inh_load_n, sizeof(g_inh_load[0]), inh_cmp);
     if (getenv("SIM_TRACE")) {
-        fprintf(stderr, "[inherit] prev save dir=%s files=%d\n",
+        lune_logf("[inherit] prev save dir=%s files=%d\n",
                 dir && *dir ? dir : "(none)", g_inh_load_n);
         for (int i = 0; i < g_inh_load_n; i++)
-            fprintf(stderr, "[inherit]   slot=%03d %s\n", g_inh_load[i].slot, g_inh_load[i].path);
+            lune_logf("[inherit]   slot=%03d %s\n", g_inh_load[i].slot, g_inh_load[i].path);
     }
     return g_inh_load_n;
 }
@@ -2958,14 +2958,14 @@ static int inherit_load_apply_slot(int idx) {
     fclose(f);
     if (n < sizeof(b)) {
         if (getenv("SIM_TRACE"))
-            fprintf(stderr, "[inherit] short/invalid inherit file %s (%zu bytes)\n",
+            lune_logf("[inherit] short/invalid inherit file %s (%zu bytes)\n",
                     g_inh_load[idx].path, n);
         return 0;
     }
     for (int i = 0; i < 256; i++) vm_var_set(2, i, b[0x190 + i]);
     for (int i = 0; i < 100; i++) vm_var_set(3, i, b[0x290 + i]);
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[inherit] loaded slot=%03d glo7=%d glo8=%d map0=%d file=%s\n",
+        lune_logf("[inherit] loaded slot=%03d glo7=%d glo8=%d map0=%d file=%s\n",
                 g_inh_load[idx].slot, vm_var_get(2, 7), vm_var_get(2, 8),
                 vm_var_get(3, 0), g_inh_load[idx].path);
     return 1;
@@ -3160,7 +3160,7 @@ static void sysdata_load(void) {
         vm_readtext_load_system(g_sysdata_raw + 0x1d58);
         sysdata_apply_player_names();
         if (getenv("SIM_TRACE"))
-            fprintf(stderr, "[sysdata] loaded savedata.000 ($sta/$sys/$hsc/$cgv banks)\n");
+            lune_logf("[sysdata] loaded savedata.000 ($sta/$sys/$hsc/$cgv banks)\n");
     } else {
         for (int i = 0; i < 256; i++) vm_var_set(4, i, g_sysdata_def_sta[i]);
         for (int i = 0; i < 256; i++) vm_var_set(5, i, g_sysdata_def_sys[i]);
@@ -3193,7 +3193,7 @@ static void sysdata_save(void) {
 #endif
     if (fclose(f) != 0) ok = 0;
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[sysdata] saved savedata.000 ok=%d\n", ok);
+        lune_logf("[sysdata] saved savedata.000 ok=%d\n", ok);
 }
 
 static int wr_u32f(FILE *f, uint32_t v) {
@@ -3361,7 +3361,7 @@ static int write_official_path(const char *dat, const char *summary, int backup)
 #endif
     if (fclose(f) != 0) ok = 0;
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[save] file=%s ok=%d official=%u bg=%s bgm=%s sum=%s\n",
+        lune_logf("[save] file=%s ok=%d official=%u bg=%s bgm=%s sum=%s\n",
                 dat, ok, OFF_SAVE_LEN, vm_bg_name(), audio_bgm_name(),
                 summary ? summary : "");
     return ok;
@@ -3385,7 +3385,7 @@ static int on_internal_load(int slot) {
     free(buf);
     fclose(f);
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[snapshot] internal restore slot=%03d ok=%d\n", slot, ok);
+        lune_logf("[snapshot] internal restore slot=%03d ok=%d\n", slot, ok);
     return ok;
 }
 
@@ -3399,7 +3399,7 @@ static int save_internal_snapshot(int slot, Event *ev) {
     save_summary_text(ev, summary, sizeof(summary));
     int ok = write_official_slot_file(slot, summary, 0);
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[snapshot] internal save slot=%03d ok=%d script=%s ip=%d\n",
+        lune_logf("[snapshot] internal save slot=%03d ok=%d script=%s ip=%d\n",
                 slot, ok, vm_cur_script(), 0);
     return ok;
 }
@@ -3411,7 +3411,7 @@ static int save_slot(int slot, Event *ev, int have, int sel) {
     if (!ok) { push_toast("Q.save failed"); return 0; }
     save_thumbnail(slot);
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[save] have=%d ev=%d\n", have, ev ? (int)ev->type : -1);
+        lune_logf("[save] have=%d ev=%d\n", have, ev ? (int)ev->type : -1);
     push_toast("Q.save ok");
     return 1;
 }
@@ -3440,7 +3440,7 @@ static int commit_inherit_slot(int slot, const char *summary_hint) {
     snprintf(summary, sizeof(summary), "%s", (summary_hint && summary_hint[0]) ? summary_hint : "inherit data");
     int ok = write_official_path(dat, summary, 0);
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[snapshot] inherit save slot=%03d ok=%d file=%s\n", slot, ok, dat);
+        lune_logf("[snapshot] inherit save slot=%03d ok=%d file=%s\n", slot, ok, dat);
     return ok;
 }
 
@@ -3583,7 +3583,7 @@ static int load_slot(int slot, Event *ev, int *have, int *sel,
     *auto_mode = getenv("SIM_AUTO") ? 1 : 0;
     *ev_time = now;
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[save] load slot=%d file=%s bg=%s bgm=%s have=%d ev=%d\n",
+        lune_logf("[save] load slot=%d file=%s bg=%s bgm=%s have=%d ev=%d\n",
                 slot, dat, vm_bg_name(), bgm, *have, ev ? (int)ev->type : -1);
     push_toast("Q.load ok");
     return 1;
@@ -4055,7 +4055,7 @@ static void confirm_open(int kind) {
     g_confirm_slot = 0;
     g_confirm_action = 0;
     g_side_pressed = 0;
-    if (getenv("SIM_TRACE")) fprintf(stderr, "[confirm] open kind=%d\n", kind);
+    if (getenv("SIM_TRACE")) lune_logf("[confirm] open kind=%d\n", kind);
 }
 static void confirm_open_action(int kind, int slot, int action) {
     if (g_confirm_kind) return;
@@ -4069,7 +4069,7 @@ static void confirm_open_action(int kind, int slot, int action) {
     }
 }
 static void confirm_no(void) {
-    if (getenv("SIM_TRACE")) fprintf(stderr, "[confirm] NO kind=%d\n", g_confirm_kind);
+    if (getenv("SIM_TRACE")) lune_logf("[confirm] NO kind=%d\n", g_confirm_kind);
     g_confirm_kind = 0;
     g_confirm_action = 0;
     g_confirm_press = -1;
@@ -4084,7 +4084,7 @@ static void confirm_no(void) {
 }
 static void confirm_yes(void) {
     int kind = g_confirm_kind;
-    if (getenv("SIM_TRACE")) fprintf(stderr, "[confirm] YES kind=%d\n", kind);
+    if (getenv("SIM_TRACE")) lune_logf("[confirm] YES kind=%d\n", kind);
     g_confirm_kind = 0;
     g_confirm_press = -1;
     g_mouse_down = 0;
@@ -4172,7 +4172,7 @@ static void slot_ui_activate(int idx, Event *ev, int *have, int *sel,
         }
         if (save_slot(id, ev, *have, *sel)) {
             slots_reload();
-            if (getenv("SIM_TRACE")) fprintf(stderr, "[slotui] saved slot=%d idx=%d\n", id, idx);
+            if (getenv("SIM_TRACE")) lune_logf("[slotui] saved slot=%d idx=%d\n", id, idx);
         }
     }
 }
@@ -4291,9 +4291,9 @@ static void load_persistent_buttons(void) {
         b->sx = f[4]; b->sy = f[5]; b->w = f[6]; b->h = f[7];
     }
     if (getenv("SIM_TRACE")) {
-        fprintf(stderr, "[menu] persistent toolbar buttons=%d\n", g_ptb_n);
+        lune_logf("[menu] persistent toolbar buttons=%d\n", g_ptb_n);
         for (int i = 0; i < g_ptb_n; i++)
-            fprintf(stderr, "  [ptb] %s @%d,%d src=%d,%d %dx%d\n",
+            lune_logf("  [ptb] %s @%d,%d src=%d,%d %dx%d\n",
                     g_ptb_btns[i].action, g_ptb_btns[i].x, g_ptb_btns[i].y,
                     g_ptb_btns[i].sx, g_ptb_btns[i].sy,
                     g_ptb_btns[i].w, g_ptb_btns[i].h);
@@ -4323,9 +4323,9 @@ static void load_top_buttons(void) {
         b->sx = f[4]; b->sy = f[5]; b->w = f[6]; b->h = f[7];
     }
     if (getenv("SIM_TRACE")) {
-        fprintf(stderr, "[menu] top hover menu h=%d buttons=%d\n", g_top_h, g_top_n);
+        lune_logf("[menu] top hover menu h=%d buttons=%d\n", g_top_h, g_top_n);
         for (int i = 0; i < g_top_n; i++)
-            fprintf(stderr, "  [top] %s @%d,%d src=%d,%d %dx%d\n",
+            lune_logf("  [top] %s @%d,%d src=%d,%d %dx%d\n",
                     g_top_btns[i].action, g_top_btns[i].x, g_top_btns[i].y,
                     g_top_btns[i].sx, g_top_btns[i].sy,
                     g_top_btns[i].w, g_top_btns[i].h);
@@ -4363,10 +4363,10 @@ static void load_side_buttons(void) {
         b->sx = f[4]; b->sy = f[5]; b->w = f[6]; b->h = f[7];
     }
     if (getenv("SIM_TRACE")) {
-        fprintf(stderr, "[menu] side group=%dx%d at (%d,%d) buttons=%d\n",
+        lune_logf("[menu] side group=%dx%d at (%d,%d) buttons=%d\n",
                 g_side_gw, g_side_gh, g_side_gx, g_side_gy, g_side_n);
         for (int i = 0; i < g_side_n; i++)
-            fprintf(stderr, "  [side] %s @%d,%d src=%d,%d %dx%d\n",
+            lune_logf("  [side] %s @%d,%d src=%d,%d %dx%d\n",
                     g_side_btns[i].action, g_side_btns[i].x, g_side_btns[i].y,
                     g_side_btns[i].sx, g_side_btns[i].sy,
                     g_side_btns[i].w, g_side_btns[i].h);
@@ -4409,7 +4409,7 @@ static void side_menu_click(void) {
         side_menu_close_immediate();
         confirm_open(1);
     }
-    if (getenv("SIM_TRACE")) fprintf(stderr, "[menu] click %s\n", a);
+    if (getenv("SIM_TRACE")) lune_logf("[menu] click %s\n", a);
 }
 
 static int quick_save_exists(void) {
@@ -4459,7 +4459,7 @@ static void ui_action(const char *action, Event *ev, int *have, int *sel,
         g_text_hidden = !g_text_hidden;
     }
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[ui] action=%s have=%d skip=%d auto=%d\n",
+        lune_logf("[ui] action=%s have=%d skip=%d auto=%d\n",
                 action, *have, *skip_mode, *auto_mode);
 }
 
@@ -4493,7 +4493,7 @@ static void twb_action(const char *a, Event *ev, int *have, int *sel,
         ui_action(a, ev, have, sel, auto_mode, skip_mode, ev_time, now);
     }
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[twb] action=%s\n", a);
+        lune_logf("[twb] action=%s\n", a);
 }
 
 static void on_sys_action(int kind, const char *arg) {
@@ -4503,7 +4503,7 @@ static void on_sys_action(int kind, const char *arg) {
         char msg[192];
         snprintf(msg, sizeof(msg), "URL: http://%s", arg ? arg : "");
         push_toast(msg);
-        if (getenv("SIM_TRACE")) fprintf(stderr, "[sys] open url http://%s\n", arg ? arg : "");
+        if (getenv("SIM_TRACE")) lune_logf("[sys] open url http://%s\n", arg ? arg : "");
     } else if (kind == SYS_OPEN_LOAD) {
         slot_ui_open(1);
     } else if (kind == SYS_OPEN_SAVE) {
@@ -4810,13 +4810,13 @@ static void switch_sync_window_size(void) {
     int mode = (int)appletGetOperationMode();
     if (mode != g_sw_mode) {
         g_sw_mode = mode;
-        fprintf(stderr, "[nx] operation mode=%d native=%dx%d\n", mode, nw, nh);
+        lune_logf("[nx] operation mode=%d native=%dx%d\n", mode, nw, nh);
     }
     int ww = 0, wh = 0;
     SDL_GetWindowSize(g_win, &ww, &wh);
     if (ww == nw && wh == nh) return;
     SDL_SetWindowSize(g_win, nw, nh);
-    fprintf(stderr, "[nx] window %dx%d -> %dx%d\n", ww, wh, nw, nh);
+    lune_logf("[nx] window %dx%d -> %dx%d\n", ww, wh, nw, nh);
 }
 
 static void switch_pump_touch(void) {
@@ -4963,7 +4963,7 @@ static void sw_pad_poll(void) {
     padUpdate(&g_pad_state);
     static int conn_logged = -1;
     int conn = padIsConnected(&g_pad_state) ? 1 : 0;
-    if (conn != conn_logged) { conn_logged = conn; fprintf(stderr, "[SW_PAD] connected=%d\n", conn); }
+    if (conn != conn_logged) { conn_logged = conn; lune_logf("[SW_PAD] connected=%d\n", conn); }
     if (!conn) return;
     HidAnalogStickState L = padGetStickPos(&g_pad_state, 0);
     HidAnalogStickState R = padGetStickPos(&g_pad_state, 1);
@@ -5010,7 +5010,7 @@ static void sw_pad_poll(void) {
     Uint64 bd = padGetButtonsDown(&g_pad_state), bu = padGetButtonsUp(&g_pad_state);
     if ((bd | bu) & (HidNpadButton_A | HidNpadButton_B)) {
         if (bd & (HidNpadButton_A | HidNpadButton_B)) { g_pad_armed = 1; g_pad_visible = 1; }
-        if (bd & (HidNpadButton_A | HidNpadButton_B)) { static int btn_logged = 0; if (!btn_logged) { btn_logged = 1; fprintf(stderr, "[SW_PAD] button down 0x%llx\n", (unsigned long long)bd); } }
+        if (bd & (HidNpadButton_A | HidNpadButton_B)) { static int btn_logged = 0; if (!btn_logged) { btn_logged = 1; lune_logf("[SW_PAD] button down 0x%llx\n", (unsigned long long)bd); } }
         if (g_pad_visible) {
             if (bd & HidNpadButton_A) { g_pad_left_down = 1; sw_pad_button(SDL_BUTTON_LEFT, 1); }
             if (bu & HidNpadButton_A) { g_pad_left_down = 0; sw_pad_button(SDL_BUTTON_LEFT, 0); }
@@ -5081,7 +5081,7 @@ static int sw_cur_load(void) {
     free(d);
     g_cur_rgba = rgba; g_cur_w = w; g_cur_h = h; g_cur_hx = hotX; g_cur_hy = hotY;
     g_cur_state = 1;
-    fprintf(stderr, "[CURSOR] default.cur loaded: %dx%d hotspot=(%d,%d)\n", w, h, hotX, hotY);
+    lune_logf("[CURSOR] default.cur loaded: %dx%d hotspot=(%d,%d)\n", w, h, hotX, hotY);
     return 1;
 }
 static void sw_pad_draw(SDL_Renderer *ren) {
@@ -5114,7 +5114,7 @@ static void sw_pad_draw(SDL_Renderer *ren) {
             SDL_SetTextureAlphaMod(g_cur_tex, 255);
             SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
             int drew = SDL_RenderTexture(ren, g_cur_tex, NULL, &dst);
-            { static int draw_logged = 0; if (!draw_logged) { draw_logged = 1; fprintf(stderr, "[CURSOR] SDL draw at (%.1f,%.1f) dst %.1fx%.1f ok=%d\n", lx, ly, dst.w, dst.h, drew); } }
+            { static int draw_logged = 0; if (!draw_logged) { draw_logged = 1; lune_logf("[CURSOR] SDL draw at (%.1f,%.1f) dst %.1fx%.1f ok=%d\n", lx, ly, dst.w, dst.h, drew); } }
             if (drew) return;
         }
     }
@@ -5284,7 +5284,7 @@ static float shake_y(int i) { return (i >= 0 && i < 10) ? g_shake_rt[i].oy : 0.0
 static void movie_play_modal(const char *name) {
     if (!name || !*name) return;
     if (getenv("SIM_MOVIE_SKIP") || getenv("SIM_SKIP") || getenv("SIM_FAST_SKIP")) {
-        if (getenv("SIM_TRACE")) fprintf(stderr, "[movie] skip %s (SIM_SKIP)\n", name);
+        if (getenv("SIM_TRACE")) lune_logf("[movie] skip %s (SIM_SKIP)\n", name);
         return;
     }
     char path[1400];
@@ -5295,14 +5295,14 @@ static void movie_play_modal(const char *name) {
         tf = fopen(path, "rb");
     }
     if (!tf) {
-        fprintf(stderr, "[movie] not found: %s\n", name);
+        lune_logf("[movie] not found: %s\n", name);
         return;
     }
     fclose(tf);
     char err[256];
     Movie *mv = movie_open(path, err, sizeof(err));
     if (!mv) {
-        fprintf(stderr, "[movie] open failed %s: %s\n", path, err);
+        lune_logf("[movie] open failed %s: %s\n", path, err);
         return;
     }
     int w = movie_width(mv), h = movie_height(mv);
@@ -5311,7 +5311,7 @@ static void movie_play_modal(const char *name) {
     const int16_t *pcm = movie_audio_data(mv, &pcm_total);
     (void)aframes;
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[movie] play %s (%dx%d, audio=%d frames, dur=%.2fs)\n",
+        lune_logf("[movie] play %s (%dx%d, audio=%d frames, dur=%.2fs)\n",
                 path, w, h, pcm_total, movie_duration(mv));
     SDL_Texture *tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGBA32,
                                          SDL_TEXTUREACCESS_STREAMING, w, h);
@@ -5390,7 +5390,7 @@ static void movie_play_modal(const char *name) {
     }
     if (skipped) audio_movie_clear();
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[movie] done %s shown=%d skipped=%d elapsed=%.2fs\n",
+        lune_logf("[movie] done %s shown=%d skipped=%d elapsed=%.2fs\n",
                 name, frames_shown, skipped, (double)(SDL_GetTicks() - t0) / 1000.0);
     SDL_DestroyTexture(tex);
     movie_close(mv);
@@ -5465,7 +5465,7 @@ static int gal_open_at(float mx, float my) {
         snprintf(g_gal_view_names, sizeof(g_gal_view_names), "%s", nm);
         g_gal_view_variant = 0;
         g_gal_view = 1;
-        if (getenv("SIM_TRACE")) fprintf(stderr, "[gallery] open viewer %s\n", nm);
+        if (getenv("SIM_TRACE")) lune_logf("[gallery] open viewer %s\n", nm);
         return 1;
     }
     return 0;
@@ -5481,11 +5481,11 @@ static int gal_music_click(float mx, float my) {
         if (x2 <= x1 || y2 <= y1) continue;
         if (mx < (float)x1 || mx > (float)x2 || my < (float)y1 || my > (float)y2) continue;
         if (tp == 0x1e) {
-            if (getenv("SIM_TRACE")) fprintf(stderr, "[music] play %s\n", nm);
+            if (getenv("SIM_TRACE")) lune_logf("[music] play %s\n", nm);
             audio_on_sound(SND_BGM_STOP, NULL, 0);
             audio_on_sound(SND_BGM_PLAY, nm, 0);
         } else {
-            if (getenv("SIM_TRACE")) fprintf(stderr, "[music] stop\n");
+            if (getenv("SIM_TRACE")) lune_logf("[music] stop\n");
             audio_on_sound(SND_BGM_STOP, NULL, 0);
         }
         return 1;
@@ -5866,7 +5866,7 @@ static void name_ui_open(int mode) {
     name_ui_layout();
     SDL_StartTextInput(g_win);
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[nameui] open mode=%d fields=%d\n", mode, g_name_ui.nfields);
+        lune_logf("[nameui] open mode=%d fields=%d\n", mode, g_name_ui.nfields);
 }
 
 static void name_ui_close(void) {
@@ -5885,7 +5885,7 @@ static void name_ui_confirm(int *have) {
         if (!vm_player_name_valid(g_name_ui.fields[i])) {
             g_name_ui.error = 1;
             if (getenv("SIM_TRACE"))
-                fprintf(stderr, "[nameui] invalid field %d: %s\n", i, g_name_ui.fields[i]);
+                lune_logf("[nameui] invalid field %d: %s\n", i, g_name_ui.fields[i]);
             return;
         }
     }
@@ -5895,7 +5895,7 @@ static void name_ui_confirm(int *have) {
     if (have) *have = 0;
     sysdata_save();
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[nameui] confirmed\n");
+        lune_logf("[nameui] confirmed\n");
 }
 
 static void name_ui_append(const char *t) {
@@ -5983,7 +5983,7 @@ static void name_ui_apply_sim(const char *spec, int mode, int *have) {
     if (have) *have = 0;
     sysdata_save();
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[nameui] SIM_NAME mode=%d applied\n", mode);
+        lune_logf("[nameui] SIM_NAME mode=%d applied\n", mode);
 }
 
 static void name_ui_draw_button(SDL_FRect r, const char *label, int is_default) {
@@ -6101,7 +6101,7 @@ static SDL_Renderer *try_render_gles(SDL_Window *win, int major, const char *lab
     SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &vmaj);
     SDL_GL_GetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, &vmin);
     if (prof != SDL_GL_CONTEXT_PROFILE_ES || vmaj < major) {
-        fprintf(stderr, "[render] %s unavailable (got %s profile=0x%x %d.%d)\n",
+        lune_logf("[render] %s unavailable (got %s profile=0x%x %d.%d)\n",
                 label, SDL_GetRendererName(r), prof, vmaj, vmin);
         SDL_DestroyRenderer(r);
         return NULL;
@@ -6203,7 +6203,7 @@ int main(int argc, char **argv) {
 #ifdef __SWITCH__
     Result rRomfs = romfsInit();
     if (R_FAILED(rRomfs))
-        fprintf(stderr, "[nx] romfsInit failed: 0x%08x\n", rRomfs);
+        lune_logf("[nx] romfsInit failed: 0x%08x\n", rRomfs);
 #endif
     {
         static char *nargv[8];
@@ -6212,7 +6212,7 @@ int main(int argc, char **argv) {
         for (int ai = 1; ai < argc && nn < 7; ai++) {
             if (strncmp(argv[ai], "--renderer=", 11) == 0) {
                 setenv("SIM_RENDERER", argv[ai] + 11, 1);
-                fprintf(stderr, "[nx] --renderer=%s\n", argv[ai] + 11);
+                lune_logf("[nx] --renderer=%s\n", argv[ai] + 11);
                 continue;
             }
             nargv[nn++] = argv[ai];
@@ -6242,12 +6242,12 @@ int main(int argc, char **argv) {
     }
     dbg_init();
 #ifdef __SWITCH__
-    fprintf(stderr, "[nx] lune build 2026-12-23-title-scroll sdl=%s\n", SDL_GetRevision());
+    lune_logf("[nx] lune build 2026-12-23-title-scroll sdl=%s\n", SDL_GetRevision());
 #endif
     int win_w = WIN_W, win_h = WIN_H;
 #ifdef __SWITCH__
     switch_native_size(&win_w, &win_h);
-    fprintf(stderr, "[nx] Switch native window %dx%d (operation mode=%d)\n",
+    lune_logf("[nx] Switch native window %dx%d (operation mode=%d)\n",
             win_w, win_h, (int)appletGetOperationMode());
 #endif
     /* OPENGL flag is required for SDL's opengles2 renderer to honour the
@@ -6268,7 +6268,7 @@ int main(int argc, char **argv) {
     {
         int vs = -1;
         SDL_GetRenderVSync(g_ren, &vs);
-        fprintf(stderr, "[render] backend=%s (%s) vsync=%d\n", g_renderer_label, SDL_GetRendererName(g_ren), vs);
+        lune_logf("[render] backend=%s (%s) vsync=%d\n", g_renderer_label, SDL_GetRendererName(g_ren), vs);
     }
     SDL_SetRenderDrawBlendMode(g_ren, SDL_BLENDMODE_BLEND);
     SDL_SetRenderLogicalPresentation(g_ren, WIN_W, WIN_H, SDL_LOGICAL_PRESENTATION_LETTERBOX);
@@ -6281,7 +6281,7 @@ int main(int argc, char **argv) {
     if (!patch_config_source(cfg_src, sizeof(cfg_src)))
         snprintf(cfg_src, sizeof(cfg_src), "%s", pac);
     if (getenv("SIM_TRACE"))
-        fprintf(stderr, "[patch] config source: %s\n", cfg_src);
+        lune_logf("[patch] config source: %s\n", cfg_src);
     if (!cfg_init(cfg_src)) { fprintf(stderr, "config trailer not found in %s\n", cfg_src); return 1; }
     load_system_cfg();
     load_menu_cfg();
@@ -6346,7 +6346,7 @@ int main(int argc, char **argv) {
             }
             if (ww != last_ww || wh != last_wh || ow != last_ow || oh != last_oh) {
                 last_ww = ww; last_wh = wh; last_ow = ow; last_oh = oh;
-                fprintf(stderr, "[nx] win=%dx%d out=%dx%d scale=%.2f,%.2f\n", ww, wh, ow, oh, rsx, rsy);
+                lune_logf("[nx] win=%dx%d out=%dx%d scale=%.2f,%.2f\n", ww, wh, ow, oh, rsx, rsy);
             }
         }
 #endif
@@ -6364,7 +6364,7 @@ int main(int argc, char **argv) {
                     if (getenv("SIM_SKIP") && atoi(getenv("SIM_SKIP")))
                         skip_mode = 1;
                     if (getenv("SIM_TRACE"))
-                        fprintf(stderr, "[sim] auto-loaded slot=%d have=%d ev=%d\n",
+                        lune_logf("[sim] auto-loaded slot=%d have=%d ev=%d\n",
                                 sl, have, (int)ev.type);
                 }
             }
@@ -6384,7 +6384,7 @@ int main(int argc, char **argv) {
         if (have && ev.type == EV_INHERIT_LOAD && !g_inh_load_open) {
             if (inherit_load_prepare() <= 0) {
                 if (getenv("SIM_TRACE"))
-                    fprintf(stderr, "[inherit] no previous inheritdata found; skipping\n");
+                    lune_logf("[inherit] no previous inheritdata found; skipping\n");
                 vm_inherit_load_resolve(-1);
                 have = 0; sel = 0;
             } else {
@@ -6404,7 +6404,7 @@ int main(int argc, char **argv) {
                     g_inh_load_open = 1;
                     sel = 0;
                     if (getenv("SIM_TRACE"))
-                        fprintf(stderr, "[inherit] load UI open (%d files)\n", g_inh_load_n);
+                        lune_logf("[inherit] load UI open (%d files)\n", g_inh_load_n);
                 }
             }
         }
@@ -6772,7 +6772,7 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (vm_gallery_active()) {
-                    if (getenv("SIM_TRACE")) fprintf(stderr, "[gallery] mouse btn=%d at %.0f,%.0f view=%d\n", e.button.button, mx, my, g_gal_view);
+                    if (getenv("SIM_TRACE")) lune_logf("[gallery] mouse btn=%d at %.0f,%.0f view=%d\n", e.button.button, mx, my, g_gal_view);
                     if (g_gal_view) {
                         if (e.button.button == SDL_BUTTON_RIGHT) g_gal_view = 0;
                         else if (e.button.button == SDL_BUTTON_LEFT) {
@@ -6956,14 +6956,14 @@ int main(int argc, char **argv) {
                 if (save_slot(ps, &ev, have, sel)) {
                     slots_reload();
                     if (getenv("SIM_TRACE"))
-                        fprintf(stderr, "[slotui] saved slot=%d (confirmed)\n", ps);
+                        lune_logf("[slotui] saved slot=%d (confirmed)\n", ps);
                 }
             } else if (pa == 2 || pa == 3) {
                 if (load_slot(ps, &ev, &have, &sel, &auto_mode, &skip_mode,
                               &ev_time, SDL_GetTicks())) {
                     if (g_sl_open) slot_ui_finish_close();
                     if (getenv("SIM_TRACE"))
-                        fprintf(stderr, "[load] confirmed slot=%d kind=%s\n",
+                        lune_logf("[load] confirmed slot=%d kind=%s\n",
                                 ps, pa == 3 ? "quick" : "slot");
                 }
             }
@@ -7066,13 +7066,13 @@ int main(int argc, char **argv) {
                             int ok = save_slot(ss, &ev, have, sel);
                             if (ok) slots_reload();
                             if (getenv("SIM_TRACE"))
-                                fprintf(stderr, "[simchoice] saved slot=%d at choice#%d ok=%d\n", ss, ord, ok);
+                                lune_logf("[simchoice] saved slot=%d at choice#%d ok=%d\n", ss, ord, ok);
                         }
                     }
                 }
             }
             if (getenv("SIM_TRACE"))
-                fprintf(stderr, "[simchoice] %d/%d pick=%d (%.80s) script=%s\n",
+                lune_logf("[simchoice] %d/%d pick=%d (%.80s) script=%s\n",
                         g_sim_choices_i, g_sim_choices_n, ci, ev.opt_text[ci],
                         vm_cur_script());
             vm_choose(ci);
@@ -7167,7 +7167,7 @@ int main(int argc, char **argv) {
                         Uint64 ms = (Uint64)ev.wait_ms;
                         if (getenv("SIM_NOWAIT")) ms = 0;
                         g_wait_until = now + ms;
-                        if (getenv("SIM_TRACE")) fprintf(stderr, "[wait] %llums\n", (unsigned long long)ms);
+                        if (getenv("SIM_TRACE")) lune_logf("[wait] %llums\n", (unsigned long long)ms);
                     }
                     if (getenv("SIM_SKIP") && atoi(getenv("SIM_SKIP")))
                         skip_mode = 1;   /* automation: keep skipping after menus */
@@ -7446,7 +7446,7 @@ int main(int argc, char **argv) {
             if (getenv("SIM_TRACE") && g_old_snap) {
                 float fw = 0.0f, fh = 0.0f;
                 SDL_GetTextureSize(g_old_snap, &fw, &fh);
-                fprintf(stderr, "[loadtrans] captured pre-load frame %dx%d\n",
+                lune_logf("[loadtrans] captured pre-load frame %dx%d\n",
                         (int)fw, (int)fh);
             }
         }
@@ -7542,7 +7542,7 @@ int main(int argc, char **argv) {
                 dbg_last_sec = dbg_now / 1000;
                 int vs2 = -1;
                 SDL_GetRenderVSync(g_ren, &vs2);
-                fprintf(stderr, "[diag] sec=%llu frames=%llu txt_n=%d bytes=%zu miss=%llu evict=%llu caret=%d vsync=%d\n",
+                lune_logf("[diag] sec=%llu frames=%llu txt_n=%d bytes=%zu miss=%llu evict=%llu caret=%d vsync=%d\n",
                         (unsigned long long)(dbg_now / 1000), (unsigned long long)dbg_frames,
                         g_txt_n, g_txt_bytes,
                         (unsigned long long)g_txt_misses, (unsigned long long)g_txt_evicts,

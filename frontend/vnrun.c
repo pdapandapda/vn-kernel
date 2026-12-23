@@ -8,6 +8,12 @@
  * standalone runtime executables but expose the same vn_kernel_api ABI.)
  */
 #define _GNU_SOURCE
+/* 1 = debug build (vnrun-debug): all kernels emit their diagnostics by
+   default; 0 = clean build (vnrun): kernels stay silent unless the user
+   explicitly overrides with VN_DEBUG=1. */
+#ifndef VNRUN_DEBUG
+#define VNRUN_DEBUG 0
+#endif
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -382,7 +388,8 @@ static void usage(FILE *f)
         "  %s \"<目录>\" --capture-png out.png --exit-after-capture # siglus\n"
         "  %s \"<目录>\" --snapshot out.png@60 --frames 60           # artemis\n"
         "\n"
-        "环境变量: VN_KERNEL_DIR 覆盖默认动态库目录\n",
+        "环境变量: VN_KERNEL_DIR 覆盖默认动态库目录\n"
+        "          VN_DEBUG=1 让普通 vnrun 也输出内核调试信息（vnrun-debug 默认开启）\n",
         g_prog, g_prog, g_prog, g_prog, g_prog, g_prog, g_prog);
 }
 
@@ -396,6 +403,43 @@ static void print_list(const char *libdir_override)
         printf("%-8s %-9s %-22s %s\n", k->id, k->name, k->lib, k->description);
         printf("       库状态: %s\n", ok ? lib : "(未找到)");
         if (!ok) printf("       已查找:\n%s", tried);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* diagnostics mode                                                    */
+/* ------------------------------------------------------------------ */
+
+/* VN_DEBUG is the single switch understood by every kernel:
+ *   "0" = quiet (errors/warnings only), "1" = verbose/trace.
+ * vnrun-debug defaults to 1, vnrun defaults to 0.  The debug build also
+ * exports the kernels' native verbose variables so no extra debug binary
+ * (lune-debug etc.) is needed.  Explicit kernel variables already present
+ * in the environment are preserved in debug mode. */
+static int g_vn_debug;
+
+static void setup_debug_env(void)
+{
+    int dbg = VNRUN_DEBUG ? 1 : 0;
+    const char *env = getenv("VN_DEBUG");
+    if (env && *env) dbg = atoi(env) != 0;
+    g_vn_debug = dbg;
+    setenv("VN_DEBUG", dbg ? "1" : "0", 1);
+    if (dbg) {
+        setenv("SIM_DEBUG", "1", 1);      /* lune: dbg overlay + input/vm logs */
+        setenv("SIM_TRACE", "1", 1);      /* lune: gfx/vm/audio trace            */
+        /* yuris / siglus: verbose engine diagnostics without dependency spam.
+           Override YU_LOG=debug / RUST_LOG=debug in the environment if needed. */
+        setenv("YU_LOG", "info", 0);
+        setenv("YURIS_DEBUG_MODE", "1", 0);
+        setenv("RUST_LOG", "info", 0);
+    } else {
+        unsetenv("SIM_DEBUG");
+        unsetenv("SIM_TRACE");
+        unsetenv("SIM_DEBUG_LOG");
+        unsetenv("YU_LOG");
+        unsetenv("YURIS_DEBUG_MODE");
+        unsetenv("RUST_LOG");
     }
 }
 
@@ -414,6 +458,7 @@ int main(int argc, char **argv)
         const char *b = strrchr(argv[0], '/');
         g_prog = b ? b + 1 : argv[0];
     }
+    setup_debug_env();
 
     int i = 1;
     for (; i < argc; i++) {
@@ -537,8 +582,11 @@ int main(int argc, char **argv)
         return 4;
     }
 
-    fprintf(stderr, "[vnrun] kernel=%s (%s)\n[vnrun] lib=%s\n[vnrun] target=%s\n",
-            api->id, api->name, libpath, target);
+    if (g_vn_debug) {
+        fprintf(stderr, "[vnrun] debug output enabled (VN_DEBUG=1)\n"
+                        "[vnrun] kernel=%s (%s)\n[vnrun] lib=%s\n[vnrun] target=%s\n",
+                api->id, api->name, libpath, target);
+    }
 
     /* argv forwarded to the kernel: [id, target, extra args...] */
     int run_argc = 2 + extra_argc;

@@ -21,12 +21,28 @@ static int g_trc_n, g_trc_head;
 
 int dbg_enabled(void) { return g_on; }
 
+void lune_logf(const char *fmt, ...)
+{
+    if (!g_on) {
+        const char *t = getenv("SIM_TRACE");
+        if (!(t && *t && atoi(t) != 0)) return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
+
 int dbg_init(void) {
-#ifdef DEBUG_BUILD
+#if defined(DEBUG_BUILD) || defined(__SWITCH__)
+    /* Switch NROs rely on nxlink stderr logs for field debugging. */
     g_on = 1;
 #else
     g_on = 0;
 #endif
+    /* VN_DEBUG is exported by the frontend: 0 = clean vnrun, 1 = vnrun-debug */
+    const char *vd = getenv("VN_DEBUG");
+    if (vd && *vd) g_on = atoi(vd) != 0;
     const char *e = getenv("SIM_DEBUG");
     if (e && *e) g_on = atoi(e) != 0;
     const char *lp = getenv("SIM_DEBUG_LOG");

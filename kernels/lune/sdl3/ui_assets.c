@@ -1,4 +1,5 @@
 #include "ui_assets.h"
+#include "debug.h"
 #include "engine.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,12 +111,12 @@ UiTex *ui_tex_get(SDL_Renderer *ren, const char *name, int tint_dark) {
     memset(&im, 0, sizeof(im));
     if (ui_load(name, &im) && im.w > 0 && im.h > 0) {
         if (getenv("SIM_TRACE") && strncmp(name, "title", 5) == 0) {
-            fprintf(stderr, "[tex] %s %dx%d canvas=%dx%d px=%d pt=%d\n", name, im.w, im.h, im.canvas_w, im.canvas_h, im.place_x, im.place_top);
+            lune_logf("[tex] %s %dx%d canvas=%dx%d px=%d pt=%d\n", name, im.w, im.h, im.canvas_w, im.canvas_h, im.place_x, im.place_top);
         }
         if (getenv("SIM_TRACE") && name[0] == 'C' && name[1] == '0') {
             int z = 0;
             for (int i = 0; i < im.w * im.h; i++) if (im.rgba[i * 4 + 3] == 0) z++;
-            fprintf(stderr, "[tex] %s %dx%d alpha0=%d\n", name, im.w, im.h, z);
+            lune_logf("[tex] %s %dx%d alpha0=%d\n", name, im.w, im.h, z);
         }
         if (tint_dark == 2) {
             /* G20/0x0001 style 1 sepia/monochrome flashback filter:
@@ -144,7 +145,7 @@ UiTex *ui_tex_get(SDL_Renderer *ren, const char *name, int tint_dark) {
             int ok = SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
             SDL_BlendMode bm = SDL_BLENDMODE_NONE;
             SDL_GetTextureBlendMode(t, &bm);
-            if (getenv("SIM_TRACE")) fprintf(stderr, "[blend] %s set=%d bm=%d\n", name, ok, (int)bm);
+            if (getenv("SIM_TRACE")) lune_logf("[blend] %s set=%d bm=%d\n", name, ok, (int)bm);
             e->t.tex = t;
             e->t.w = im.w;
             e->t.h = im.h;
@@ -164,7 +165,7 @@ UiTex *ui_tex_get(SDL_Renderer *ren, const char *name, int tint_dark) {
         int v = pick_victim(slot);
         if (v < 0) break;
         if (getenv("SIM_TRACE"))
-            fprintf(stderr, "[tex] evict %s (%zuKB) total=%zuKB\n",
+            lune_logf("[tex] evict %s (%zuKB) total=%zuKB\n",
                     g_cache[v].name, g_cache[v].bytes / 1024, g_cache_bytes / 1024);
         entry_evict(v);
     }

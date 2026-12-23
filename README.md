@@ -200,6 +200,21 @@ vnrun "/home/pda/Downloads/3603"                       # → siglus（Scene.pck�
 vnrun "/mnt/E/PC/lilith/akunoonnakanbu"                # → artemis（root.pfs）
 ```
 
+### 干净版 `vnrun` 与调试版 `vnrun-debug`
+
+两个入口由同一份 `frontend/vnrun.c` 编译（`vnrun-debug` 带 `-DVNRUN_DEBUG=1`），
+通过环境变量 `VN_DEBUG` 统一控制所有内核的诊断输出：
+
+- `vnrun`（干净版）：默认 `VN_DEBUG=0`，自身不打印 `[vnrun] ...` 信息，内核也只保留
+  警告/错误，不输出任何 info/debug/trace 调试信息；
+- `vnrun-debug`（调试版）：默认 `VN_DEBUG=1`，同时导出各内核的详细开关
+  （lune：`SIM_DEBUG=1`/`SIM_TRACE=1`，advhd/krkr/artemis 读取 `VN_DEBUG`，
+  yuris：`YU_LOG=info`/`YURIS_DEBUG_MODE=1`，siglus：`RUST_LOG=info`），
+  一次即可看到所有内核的调试日志，不再需要单独编 `lune-debug` 等；
+- 普通 `vnrun` 也可用 `VN_DEBUG=1 vnrun ...` 临时开启同样的调试输出；
+  需要更深日志时可在调用 `vnrun-debug` 前显式设置 `YU_LOG=debug` / `RUST_LOG=debug`；
+- 各内核单独运行（不经过 vnrun）时未设置 `VN_DEBUG`，保持各自原有默认行为。
+
 ## 渲染后端与优先级（lune / advhd / krkr）
 
 这三个内核自动选择渲染后端时使用同一优先级，并在失败时按同一顺序向下回退：
