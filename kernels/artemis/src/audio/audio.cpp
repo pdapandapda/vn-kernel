@@ -26,6 +26,7 @@
 #include <SLES/OpenSLES_Android.h>
 #endif
 
+#ifndef ARTC_AUDIO_SDL3
 namespace artc {
 
 // --------------------------------------------------------------------------
@@ -328,3 +329,4 @@ void Audio::ResumeAll() {
 
 #endif // __ANDROID__
 } // namespace artc
+#endif // !ARTC_AUDIO_SDL3

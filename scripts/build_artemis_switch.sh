@@ -15,7 +15,7 @@ CC="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-gcc"
 CXX="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-g++"
 
 mkdir -p "$BUILD/obj" "$BUILD/lua" "$OUT"
-BASE="-O2 -D__SWITCH__ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -I$DEVKITPRO/libnx/include"
+BASE="-O2 -D__SWITCH__ -DARTC_AUDIO_SDL3 -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -I$DEVKITPRO/libnx/include"
 CXXF="-std=gnu++17 $BASE -DARTC_HAS_GLES=1 -I$DIR/src -I$DIR/src/render -I$DIR/third_party -I$DIR/third_party/lua-5.1.5/src -I$DIR/platform/switch/glfw_shim -I$PORTLIBS/include"
 PCFLAGS=$(PKG_CONFIG_LIBDIR=$PORTLIBS/lib/pkgconfig $PC --cflags sdl3)
 LIBS=$(PKG_CONFIG_LIBDIR=$PORTLIBS/lib/pkgconfig $PC --libs sdl3 | sed 's,-lEGL -lglapi -ldrm_nouveau,,g')

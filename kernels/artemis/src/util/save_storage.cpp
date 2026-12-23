@@ -48,7 +48,34 @@ bool WriteSaveFile(const std::string& path,const std::vector<uint8_t>& bytes) {
     {std::ofstream out(std::filesystem::path(tmp),std::ios::binary|std::ios::trunc);
      if(out){out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());out.flush();ok=bool(out);}}
 #endif
-    if(ok)ok=std::rename(tmp.c_str(),path.c_str())==0;
+    if(ok) {
+        if(std::rename(tmp.c_str(),path.c_str())!=0) {
+#ifdef __SWITCH__
+            // Horizon fsFsRenameFile refuses to overwrite an existing target;
+            // remove it first and fall back to a direct rewrite if needed.
+            std::remove(path.c_str());
+            if(std::rename(tmp.c_str(),path.c_str())!=0) {
+                std::remove(tmp.c_str());
+                const int fd2=open(path.c_str(),O_CREAT|O_TRUNC|O_WRONLY,0600);
+                if(fd2>=0) {
+                    size_t off=0;
+                    while(off<bytes.size()) {
+                        const auto n=write(fd2,bytes.data()+off,bytes.size()-off);
+                        if(n<0 && errno==EINTR)continue;
+                        if(n<=0)break;
+                        off+=n;
+                    }
+                    ok=off==bytes.size() && fsync(fd2)==0;
+                    if(close(fd2)!=0)ok=false;
+                } else {
+                    ok=false;
+                }
+            }
+#else
+            ok=false;
+#endif
+        }
+    }
     if(!ok)std::remove(tmp.c_str());
     return ok;
 }

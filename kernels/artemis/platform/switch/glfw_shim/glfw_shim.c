@@ -198,10 +198,76 @@ static void emit_key(GLFWwindow *w, int key, int action)
 }
 
 static float axis_sx, axis_sy;
+
+#ifdef __SWITCH__
+#include <switch.h>
+static Uint32 g_touch_finger = 0;
+static int g_touch_active = 0, g_touch_wait_release = 0;
+static double g_touch_x = 0, g_touch_y = 0;
+static void switch_poll_touch(GLFWwindow *w)
+{
+    if (!w) return;
+    HidTouchScreenState st;
+    memset(&st, 0, sizeof(st));
+    hidGetTouchScreenStates(&st, 1);
+    int count = st.count;
+    if (g_touch_active) {
+        const HidTouchState *h = NULL;
+        for (int i = 0; i < count; i++)
+            if (st.touches[i].finger_id == g_touch_finger) { h = &st.touches[i]; break; }
+        if (!h) {
+            w->cx = g_touch_x; w->cy = g_touch_y;
+            emit_mouse(w, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE);
+            g_touch_active = 0;
+            g_touch_wait_release = count > 0;
+            return;
+        }
+        int ww = 1280, wh = 720;
+        SDL_GetWindowSize(w->win, &ww, &wh);
+        w->cx = (double)h->x / 1280.0 * ww;
+        w->cy = (double)h->y / 720.0 * wh;
+        if (w->cx < 0) w->cx = 0;
+        if (w->cy < 0) w->cy = 0;
+        if (w->cx > ww - 1) w->cx = ww - 1;
+        if (w->cy > wh - 1) w->cy = wh - 1;
+        g_touch_x = w->cx; g_touch_y = w->cy;
+        if (w->cursor_cb) w->cursor_cb(w, w->cx, w->cy);
+        return;
+    }
+    if (count <= 0) { g_touch_wait_release = 0; return; }
+    if (g_touch_wait_release) return;
+    const HidTouchState *h = &st.touches[0];
+    g_touch_finger = h->finger_id;
+    int ww = 1280, wh = 720;
+    SDL_GetWindowSize(w->win, &ww, &wh);
+    w->cx = (double)h->x / 1280.0 * ww;
+    w->cy = (double)h->y / 720.0 * wh;
+    if (w->cx < 0) w->cx = 0;
+    if (w->cy < 0) w->cy = 0;
+    if (w->cx > ww - 1) w->cx = ww - 1;
+    if (w->cy > wh - 1) w->cy = wh - 1;
+    g_touch_x = w->cx; g_touch_y = w->cy;
+    g_touch_active = 1;
+    if (w->cursor_cb) w->cursor_cb(w, w->cx, w->cy);
+    emit_mouse(w, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS);
+}
+#endif
+
 void glfwPollEvents(void)
 {
     GLFWwindow *w = g_win;
     if (!w) return;
+#ifdef __SWITCH__
+    switch_poll_touch(w);
+    if (!g_pad) {
+        int count = 0;
+        SDL_JoystickID *ids = SDL_GetGamepads(&count);
+        if (ids) {
+            if (count > 0) g_pad = SDL_OpenGamepad(ids[0]);
+            SDL_free(ids);
+        }
+    }
+#endif
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
         switch (ev.type) {
@@ -229,6 +295,7 @@ void glfwPollEvents(void)
             if (ev.key.repeat) break;
             emit_key(w, map_key(ev.key.key), ev.type == SDL_EVENT_KEY_DOWN ? GLFW_PRESS : GLFW_RELEASE);
             break;
+#ifndef __SWITCH__
         case SDL_EVENT_FINGER_DOWN: {
             int ww = 1280, wh = 720;
             SDL_GetWindowSize(w->win, &ww, &wh);
@@ -245,6 +312,7 @@ void glfwPollEvents(void)
         case SDL_EVENT_FINGER_UP:
             emit_mouse(w, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE);
             break;
+#endif
         case SDL_EVENT_GAMEPAD_ADDED:
             if (!g_pad) g_pad = SDL_OpenGamepad(ev.gdevice.which);
             break;
