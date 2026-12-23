@@ -662,7 +662,46 @@
      BeginRenderTarget(drawCommandBuffer, false);
  
      for (csmInt32 i = 0; i < totalCount; ++i)
-@@ -2778,15 +2762,20 @@
+@@ -2749,9 +2733,37 @@
+ 
+     EndRenderTarget(drawCommandBuffer);
+ 
+     SubmitCommand(updateCommandBuffer, _updateFinishedSemaphores[_commandBufferCurrent]);
+-    SubmitCommand(drawCommandBuffer, VK_NULL_HANDLE, _updateFinishedSemaphores[_commandBufferCurrent]);
++    {
++        // 等待本帧 Live2D 绘制真正完成：插件直接提交与引擎合成/呈现分属不同
++        // vkQueueSubmit，缺少依赖时 Mesa 可能在写入完成前采样目标，出现闪帧/错帧。
++        VkFenceCreateInfo fci{};
++        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
++        VkFence fence = VK_NULL_HANDLE;
++        vkCreateFence(s_device, &fci, nullptr, &fence);
++        vkEndCommandBuffer(drawCommandBuffer);
++        VkSubmitInfo si{};
++        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
++        si.commandBufferCount = 1;
++        si.pCommandBuffers = &drawCommandBuffer;
++        VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
++            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
++        VkSemaphore waitSem = _updateFinishedSemaphores[_commandBufferCurrent];
++        si.waitSemaphoreCount = 1;
++        si.pWaitSemaphores = &waitSem;
++        si.pWaitDstStageMask = &waitStage;
++        vkQueueSubmit(s_queue, 1, &si, fence);
++        if (fence != VK_NULL_HANDLE)
++        {
++            vkWaitForFences(s_device, 1, &fence, VK_TRUE, UINT64_MAX);
++            vkDestroyFence(s_device, fence, nullptr);
++        }
++        else
++        {
++            vkQueueWaitIdle(s_queue);
++        }
++    }
+ 
+     PostDraw();
+ }
+ 
+@@ -2778,15 +2790,20 @@
  void CubismRenderer_Vulkan::DrawDrawable(csmInt32 drawableIndex,
                                           VkCommandBuffer updateCommandBuffer, VkCommandBuffer drawCommandBuffer, const VkCommandBufferBeginInfo& beginInfo)
  {
