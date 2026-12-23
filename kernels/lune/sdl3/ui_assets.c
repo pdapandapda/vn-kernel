@@ -218,7 +218,10 @@ void ui_draw_scaled(UiTex *t, float x, float y, float w, float h) {
     if (y0 < 0) { sy0 += (-y0) / h * t->h; y0 = 0; }
     if (x1 > 1280) { sx1 -= (x1 - 1280) / w * t->w; x1 = 1280; }
     if (y1 > 720) { sy1 -= (y1 - 720) / h * t->h; y1 = 720; }
-    if (x1 <= x0 || y1 <= y0) return;
+    if (x1 <= x0 || y1 <= y0) {
+        if (ui_global_alpha < 1.0f) SDL_SetTextureAlphaMod(t->tex, 255);
+        return;
+    }
     SDL_FRect src = { sx0, sy0, sx1 - sx0, sy1 - sy0 };
     SDL_FRect dst = { x0, y0, x1 - x0, y1 - y0 };
     SDL_RenderTexture(g_uren, t->tex, &src, &dst);

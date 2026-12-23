@@ -6071,6 +6071,11 @@ static SDL_Renderer *try_render_driver(SDL_Window *win, const char *name, const 
     SDL_GL_ResetAttributes();
     SDL_Renderer *r = SDL_CreateRenderer(win, name);
     if (r) {
+        /* Present synced to vblank: without vsync Switch shows torn/partial
+           frames while popups slide/fade (ghosted toolbar or text bands). */
+        if (!SDL_SetRenderVSync(r, 1)) {
+            SDL_SetRenderVSync(r, 0);
+        }
         snprintf(g_renderer_label, sizeof(g_renderer_label), "%s", label);
         return r;
     }
@@ -6084,6 +6089,7 @@ static SDL_Renderer *try_render_gles(SDL_Window *win, int major, const char *lab
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     SDL_Renderer *r = SDL_CreateRenderer(win, "opengles2");
     if (!r) return NULL;
+    if (!SDL_SetRenderVSync(r, 1)) SDL_SetRenderVSync(r, 0);
     int prof = 0, vmaj = 0, vmin = 0;
     SDL_GL_GetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, &prof);
     SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &vmaj);
