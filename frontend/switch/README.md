@@ -47,7 +47,7 @@ sdmc:/switch/vnrun/kernels/<id>.nro
      switch-zstd switch-zlib switch-bzip2 switch-dav1d` 等。
    - 无官方包的自编库可一键源码构建/安装：
      `make switch-portlibs`（`scripts/build_switch_portlibs.sh`，可用 `SKIP_MESA=1` 跳过 Docker 的 mesa）：
-     - SDL3：`SnepOMatic/SDL3-Switch` 分支 `develop/switch-sdl-3.4.0` @ `b1274bd`（静态库）
+     - SDL3：`pdapandapda/SDL3-Switch` 分支 `feat/switch-vulkan-wsi` @ `b19c1ad`（上游 `SnepOMatic/develop/switch-sdl-3.4.0` + Switch Vulkan WSI `VK_NN_vi_surface`，静态库，启用 `SDL_VULKAN`/`SDL_RENDER_VULKAN`）
      - SDL3_ttf @ `878ed6c`、SDL3_image @ `d78dd65`（静态库）
      - mesa-switch：`pdapandapda/mesa-switch` 分支 `fix/switch-docker-nvk-rust-cross-rebased`
        @ `130dd565c8b`（上游 `danfromtico/mesa-switch` main 之上 rebase 的 Docker/NVK 修复）；

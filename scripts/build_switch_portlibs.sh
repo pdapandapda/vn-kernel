@@ -7,7 +7,8 @@
 #   3. 可写 /opt/devkitpro/portlibs/switch，或使用 sudo 运行本脚本（或设 VN_NO_SUDO=1 只做 stage）
 #
 # 自编库来源与 pin：
-#   SDL3        SnepOMatic/SDL3-Switch  develop/switch-sdl-3.4.0 @ b1274bd
+#   SDL3        pdapandapda/SDL3-Switch  feat/switch-vulkan-wsi @ b19c1ad
+#               (SnepOMatic develop/switch-sdl-3.4.0 + Switch Vulkan WSI / SDL renderer vulkan)
 #   SDL_ttf     libsdl-org/SDL_ttf     @ 878ed6c
 #   SDL_image   libsdl-org/SDL_image   @ d78dd65
 #   mesa-switch pdapandapda/mesa-switch fix/switch-docker-nvk-rust-cross-rebased @ 130dd565c8b
@@ -35,7 +36,7 @@ git_clone_at() { # url dir ref
 }
 
 echo "[1/5] 准备源码到 $DEPS"
-git_clone_at https://github.com/SnepOMatic/SDL3-Switch.git "$DEPS/SDL3" b1274bd
+git_clone_at https://github.com/pdapandapda/SDL3-Switch.git "$DEPS/SDL3" feat/switch-vulkan-wsi
 git_clone_at https://github.com/libsdl-org/SDL_ttf.git "$DEPS/SDL_ttf" 878ed6c
 git_clone_at https://github.com/libsdl-org/SDL_image.git "$DEPS/SDL_image" d78dd65
 
@@ -55,7 +56,7 @@ build_sdl3() {
     cmake -S "$DEPS/SDL3" -B "$DEPS/SDL3/build-switch" \
         -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$STAGE/sdl3" \
-        -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+        -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_VULKAN=ON -DSDL_RENDER_VULKAN=ON
     cmake --build "$DEPS/SDL3/build-switch" -j"$(nproc)"
     rm -rf "$STAGE/sdl3" && cmake --install "$DEPS/SDL3/build-switch"
     install_stage "$STAGE/sdl3"

@@ -19,6 +19,7 @@ BASE="-O2 -D__SWITCH__ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fP
 CXXF="-std=gnu++17 $BASE -DARTC_HAS_GLES=1 -I$DIR/src -I$DIR/src/render -I$DIR/third_party -I$DIR/third_party/lua-5.1.5/src -I$DIR/platform/switch/glfw_shim -I$PORTLIBS/include"
 PCFLAGS=$(PKG_CONFIG_LIBDIR=$PORTLIBS/lib/pkgconfig $PC --cflags sdl3)
 LIBS=$(PKG_CONFIG_LIBDIR=$PORTLIBS/lib/pkgconfig $PC --libs sdl3 | sed 's,-lEGL -lglapi -ldrm_nouveau,,g')
+LIBS="$LIBS -lvulkan -lzstd -lexpat"
 
 for f in "$DIR"/third_party/lua-5.1.5/src/*.c; do
     case "$(basename "$f")" in lua.c|luac.c) continue;; esac

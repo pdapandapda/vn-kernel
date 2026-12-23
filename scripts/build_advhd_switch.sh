@@ -19,6 +19,7 @@ BASE="-O2 -D__SWITCH__ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fP
 PCFLAGS=$(PKG_CONFIG_LIBDIR=$PORTLIBS/lib/pkgconfig $PC --cflags sdl3 sdl3-image sdl3-ttf vorbisfile libavformat libavcodec libavutil libswscale libswresample libpng)
 LIBS=$(PKG_CONFIG_LIBDIR=$PORTLIBS/lib/pkgconfig $PC --libs sdl3 sdl3-image sdl3-ttf vorbisfile libavformat libavcodec libavutil libswscale libswresample libpng \
     | sed 's,-lEGL -lglapi -ldrm_nouveau,,g')
+LIBS="$LIBS -lvulkan -lzstd -lexpat"
 
 LUA="$DIR/third_party/lua-5.3.6/src"
 for f in "$LUA"/*.c; do

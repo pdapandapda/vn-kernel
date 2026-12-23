@@ -22,7 +22,7 @@ LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs -march=armv8-a+crc+crypto -mtu
 	-mtp=soft -fPIE -Wl,--gc-sections -Wl,-Map,$(TARGET).map \
 	-L$(PORTLIBS)/lib -L$(DEVKITPRO)/libnx/lib
 LDLIBS := $(shell PKG_CONFIG_LIBDIR=$(PORTLIBS)/lib/pkgconfig $(PKG_CONFIG) --libs sdl3-ttf sdl3) \
-	-lnx -lglapi -lEGL -ldrm_nouveau -lnx -lm
+	-lnx -lglapi -lEGL -ldrm_nouveau -lvulkan -lzstd -lexpat -lnx -lm
 
 FONT := ../../kernels/krkr/Res/DroidSansFallback.ttf
 ICON := ../../kernels/krkr/icon_nx.jpg
