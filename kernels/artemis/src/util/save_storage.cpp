@@ -15,7 +15,29 @@ namespace {constexpr size_t max_bytes=64*1024*1024;}
 std::string SavePath(const std::string& directory,const std::string& file) {
     if(directory.empty()||file.empty())return {};
     const auto base=std::filesystem::path(directory).lexically_normal();
-    const auto path=(base/std::filesystem::path(file)).lexically_normal();
+    auto target=std::filesystem::path(file).lexically_normal();
+    // Game scripts commonly build paths from the engine's savepath value
+    // (s.savepath + "/" + name). On POSIX that value starts with '/', so
+    // path/directory treats it as absolute. Console device paths such as
+    // "sdmc:/kirikiri/..." do NOT start with '/', so joining would double
+    // the prefix ("sdmc:/.../sdmc:/..."). Strip an existing save-dir prefix
+    // before validating against the base directory.
+    const std::string base_text=base.generic_string();
+    const std::string target_text=target.generic_string();
+    const std::string prefix=base_text.empty()?std::string{}:
+        (base_text.back()=='/'?base_text:base_text+"/");
+    const size_t colon=target_text.find(':');
+    const size_t slash=target_text.find('/');
+    const bool device_anchored=colon!=std::string::npos && colon>0 &&
+        (slash==std::string::npos || colon<slash);
+    if(!prefix.empty() && target_text.rfind(prefix,0)==0) {
+        target=std::filesystem::path(target_text.substr(prefix.size()));
+    } else if((!target_text.empty() && target_text[0]=='/') || device_anchored) {
+        // Anchored somewhere else (previous machine's savepath, another
+        // directory, ...): never map it onto disk or double the prefix.
+        return {};
+    }
+    const auto path=(base/target).lexically_normal();
     const auto relative=path.lexically_relative(base);
     if(relative.empty() || relative=="." || *relative.begin()=="..")return {};
     return path.string();

@@ -65,6 +65,19 @@ int main() {
               "SavePath joins the directory");
         Check(artc::SavePath(dir.string(), "../escape.dat").empty(),
               "SavePath rejects escapes");
+        // Console device paths (sdmc:/...) are not absolute to std::filesystem;
+        // a path already anchored at the save directory must not double-prefix.
+        const std::string devdir = "sdmc:/kirikiri/kangokuacademy";
+        Check(artc::SavePath(devdir, devdir + "/prisonacademia01.png") ==
+                  devdir + "/prisonacademia01.png",
+              "SavePath accepts an already-anchored device path");
+        Check(artc::SavePath(devdir, "prisonacademia01.dat") ==
+                  devdir + "/prisonacademia01.dat",
+              "SavePath joins relative names on a device path");
+        Check(artc::SavePath(devdir, "sdmc:/other/dir/slot.dat").empty(),
+              "SavePath rejects a device path outside the save directory");
+        Check(artc::SavePath(devdir, devdir + "/../escape.dat").empty(),
+              "SavePath rejects device-path escapes");
     }
 
     // 2) crash litter is not a commit: a stale temp file must not affect reads

@@ -3022,8 +3022,12 @@ bool CheckpointResource(PackManager* packs, const std::string& save_directory,
 std::string CheckpointSceneImage(PackManager* packs, const std::string& save_directory,
                                  const std::string& file) {
     if (CheckpointResource(packs, save_directory, file)) return file;
+    const size_t colon = file.find(':');
+    const size_t first_slash = file.find_first_of("/\\");
+    const bool device = colon != std::string::npos && colon > 0 &&
+        (first_slash == std::string::npos || colon < first_slash);
     const bool absolute = !file.empty() &&
-        (file[0] == '/' || file[0] == '\\' ||
+        (file[0] == '/' || file[0] == '\\' || device ||
          (file.size() > 1 && file[1] == ':'));
     if (!absolute) return {};
     const size_t slash = file.find_last_of("/\\");
