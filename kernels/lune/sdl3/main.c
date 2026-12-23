@@ -16,6 +16,7 @@
 #include <math.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <dirent.h>
 
 #ifdef __SWITCH__
@@ -27,6 +28,7 @@ void userAppInit(void)
 {
     socketInitializeDefault();
     nxlinkStdio();
+    hidInitializeTouchScreen();
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 }
@@ -3130,7 +3132,11 @@ static void sysdata_save(void) {
     FILE *f = fopen(path, "wb");
     if (!f) return;
     int ok = fwrite(buf, 1, g_sysdata_len, f) == g_sysdata_len;
-    fclose(f);
+    if (fflush(f) != 0) ok = 0;
+#ifdef __SWITCH__
+    if (fsync(fileno(f)) != 0) ok = 0;
+#endif
+    if (fclose(f) != 0) ok = 0;
     if (getenv("SIM_TRACE"))
         fprintf(stderr, "[sysdata] saved savedata.000 ok=%d\n", ok);
 }
@@ -3183,7 +3189,13 @@ static void backup_foreign_save(const char *dat) {
         while ((n = fread(buf, 1, sizeof(buf), in)) > 0) fwrite(buf, 1, n, out);
     }
     if (in) fclose(in);
-    if (out) fclose(out);
+    if (out) {
+        fflush(out);
+#ifdef __SWITCH__
+        fsync(fileno(out));
+#endif
+        fclose(out);
+    }
 }
 
 static void utf8_trunc(char *s, size_t maxbytes) {
@@ -3287,6 +3299,11 @@ static int write_official_path(const char *dat, const char *summary, int backup)
         ok = fwrite(buf, 1, OFF_SAVE_LEN, f) == OFF_SAVE_LEN;
         free(buf);
     }
+    if (fflush(f) != 0) ok = 0;
+#ifdef __SWITCH__
+    // libnx fclose() 只 flush fsdev 缓冲；fsync() 确保 SD 卡真正落盘。
+    if (fsync(fileno(f)) != 0) ok = 0;
+#endif
     if (fclose(f) != 0) ok = 0;
     if (getenv("SIM_TRACE"))
         fprintf(stderr, "[save] file=%s ok=%d official=%u bg=%s bgm=%s sum=%s\n",
@@ -4715,6 +4732,119 @@ static void event_to_logical(SDL_Event *e) {
     }
 }
 
+#ifdef __SWITCH__
+/* ---- Switch：操作模式尺寸同步 + 原生触摸转鼠标 ---------------------------- */
+static int g_sw_mode = -1;
+static Uint32 g_touch_finger = 0;
+static int g_touch_active = 0, g_touch_wait_release = 0;
+static float g_touch_last_nx = 0.f, g_touch_last_ny = 0.f;
+
+static void switch_native_size(int *w, int *h) {
+    if (appletGetOperationMode() == AppletOperationMode_Handheld) {
+        *w = 1280; *h = 720;
+    } else {
+        *w = 1920; *h = 1080;
+    }
+}
+
+static void switch_sync_window_size(void) {
+    if (!g_win) return;
+    int nw = 1280, nh = 720;
+    switch_native_size(&nw, &nh);
+    int mode = (int)appletGetOperationMode();
+    if (mode != g_sw_mode) {
+        g_sw_mode = mode;
+        fprintf(stderr, "[nx] operation mode=%d native=%dx%d\n", mode, nw, nh);
+    }
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(g_win, &ww, &wh);
+    if (ww == nw && wh == nh) return;
+    SDL_SetWindowSize(g_win, nw, nh);
+    fprintf(stderr, "[nx] window %dx%d -> %dx%d\n", ww, wh, nw, nh);
+}
+
+static void switch_pump_touch(void) {
+    if (!g_win) return;
+    HidTouchScreenState state;
+    memset(&state, 0, sizeof(state));
+    hidGetTouchScreenStates(&state, 1);
+    int count = state.count;
+
+    const HidTouchState *h = NULL;
+    if (g_touch_active) {
+        for (int i = 0; i < count; i++) {
+            if (state.touches[i].finger_id == g_touch_finger) { h = &state.touches[i]; break; }
+        }
+        if (!h) {
+            int ww = 1280, wh = 720;
+            SDL_GetWindowSize(g_win, &ww, &wh);
+            if (ww <= 0) ww = 1280;
+            if (wh <= 0) wh = 720;
+            int px = (int)(g_touch_last_nx * ww + 0.5f);
+            int py = (int)(g_touch_last_ny * wh + 0.5f);
+            if (px < 0) px = 0; if (px >= ww) px = ww - 1;
+            if (py < 0) py = 0; if (py >= wh) py = wh - 1;
+            SDL_Event ev;
+            SDL_zero(ev);
+            ev.type = SDL_EVENT_MOUSE_BUTTON_UP;
+            ev.button.windowID = SDL_GetWindowID(g_win);
+            ev.button.button = SDL_BUTTON_LEFT;
+            ev.button.down = false;
+            ev.button.clicks = 1;
+            ev.button.x = (float)px; ev.button.y = (float)py;
+            SDL_PushEvent(&ev);
+            g_touch_active = 0;
+            g_touch_wait_release = count > 0;
+            return;
+        }
+    } else {
+        if (count <= 0) { g_touch_wait_release = 0; return; }
+        if (g_touch_wait_release) return;
+        h = &state.touches[0];
+        g_touch_finger = h->finger_id;
+    }
+
+    int ww = 1280, wh = 720;
+    SDL_GetWindowSize(g_win, &ww, &wh);
+    if (ww <= 0) ww = 1280;
+    if (wh <= 0) wh = 720;
+    float nx = (float)h->x / 1280.0f;
+    float ny = (float)h->y / 720.0f;
+    if (nx < 0) nx = 0; if (nx > 1) nx = 1;
+    if (ny < 0) ny = 0; if (ny > 1) ny = 1;
+    int px = (int)(nx * ww + 0.5f), py = (int)(ny * wh + 0.5f);
+    if (px < 0) px = 0; if (px >= ww) px = ww - 1;
+    if (py < 0) py = 0; if (py >= wh) py = wh - 1;
+    if (!g_touch_active) {
+        g_touch_active = 1;
+        g_touch_last_nx = nx; g_touch_last_ny = ny;
+        SDL_Event ev;
+        SDL_zero(ev);
+        ev.type = SDL_EVENT_MOUSE_MOTION;
+        ev.motion.windowID = SDL_GetWindowID(g_win);
+        ev.motion.x = (float)px; ev.motion.y = (float)py;
+        SDL_PushEvent(&ev);
+        SDL_zero(ev);
+        ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+        ev.button.windowID = SDL_GetWindowID(g_win);
+        ev.button.button = SDL_BUTTON_LEFT;
+        ev.button.down = true;
+        ev.button.clicks = 1;
+        ev.button.x = (float)px; ev.button.y = (float)py;
+        SDL_PushEvent(&ev);
+    } else if (nx != g_touch_last_nx || ny != g_touch_last_ny) {
+        g_touch_last_nx = nx; g_touch_last_ny = ny;
+        SDL_Event ev;
+        SDL_zero(ev);
+        ev.type = SDL_EVENT_MOUSE_MOTION;
+        ev.motion.windowID = SDL_GetWindowID(g_win);
+        ev.motion.state = SDL_BUTTON_LMASK;
+        ev.motion.x = (float)px; ev.motion.y = (float)py;
+        SDL_PushEvent(&ev);
+    }
+}
+#endif
+
 static void inj_push_motion(float x, float y) {
     SDL_Event ev;
     SDL_zero(ev);
@@ -5730,21 +5860,30 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[nx] romfsInit failed: 0x%08x\n", rRomfs);
 #endif
     const char *pac = argc > 1 ? argv[1] : "srp.pac";
+#ifdef __SWITCH__
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
     dbg_init();
+    int win_w = WIN_W, win_h = WIN_H;
+#ifdef __SWITCH__
+    switch_native_size(&win_w, &win_h);
+    fprintf(stderr, "[nx] Switch native window %dx%d (operation mode=%d)\n",
+            win_w, win_h, (int)appletGetOperationMode());
+#endif
     /* OPENGL flag is required for SDL's opengles2 renderer to honour the
        ES profile / major-version attributes (GLES3 vs GLES2).  Video
        drivers without GL support (e.g. dummy) refuse that flag, so fall
        back to a plain window where Vulkan/software can still be used. */
     SDL_Window *win = SDL_CreateWindow("Meikoku Gakuen - Tmr-Hiro ADV simulator",
-                                       WIN_W, WIN_H, SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
+                                       win_w, win_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
     if (!win) {
         SDL_ClearError();
         win = SDL_CreateWindow("Meikoku Gakuen - Tmr-Hiro ADV simulator",
-                               WIN_W, WIN_H, SDL_WINDOW_RESIZABLE);
+                               win_w, win_h, SDL_WINDOW_RESIZABLE);
     }
     if (!win) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
     g_win = win;
@@ -5812,6 +5951,10 @@ int main(int argc, char **argv) {
     int want_menu = -1;
 
     while (running) {
+#ifdef __SWITCH__
+        switch_pump_touch();
+        switch_sync_window_size();
+#endif
         SDL_Event e;
         {   /* test hook: SIM_LOAD_SLOT=N loads savedata.00N through the real
                load_slot() path right after startup (used to branch from the
