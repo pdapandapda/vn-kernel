@@ -596,7 +596,10 @@ static int RunFrontend(int argc, char **argv)
         if (!dr.id) { status_err = "无法识别该路径属于哪个引擎"; return; }
         std::string err;
         if (ChainloadKernel(dr.id, dr.target, err)) {
-            SaveLastTarget(e.full_path);
+            /* Remember where the user was browsing rather than the launched
+               folder itself: pressing Y on a folder should return to its
+               parent listing, not enter the launched folder. */
+            SaveLastTarget(e.type == EntryType::Directory ? current_dir : e.full_path);
             chainloading = true;
             running = false;
         } else {
