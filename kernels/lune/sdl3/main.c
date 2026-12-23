@@ -4955,6 +4955,7 @@ static void sw_pad_poll(void) {
     Uint64 bd = padGetButtonsDown(&g_pad_state), bu = padGetButtonsUp(&g_pad_state);
     if ((bd | bu) & (HidNpadButton_A | HidNpadButton_B)) {
         if (bd & (HidNpadButton_A | HidNpadButton_B)) { g_pad_armed = 1; g_pad_visible = 1; }
+        if (bd & (HidNpadButton_A | HidNpadButton_B)) { static int btn_logged = 0; if (!btn_logged) { btn_logged = 1; fprintf(stderr, "[SW_PAD] button down 0x%llx\n", (unsigned long long)bd); } }
         if (g_pad_visible) {
             if (bd & HidNpadButton_A) { g_pad_left_down = 1; sw_pad_button(SDL_BUTTON_LEFT, 1); }
             if (bu & HidNpadButton_A) { g_pad_left_down = 0; sw_pad_button(SDL_BUTTON_LEFT, 0); }
@@ -5032,10 +5033,13 @@ static void sw_pad_draw(SDL_Renderer *ren) {
     if (!ren || !g_pad_visible) return;
     SDL_SetRenderViewport(ren, NULL);
     SDL_SetRenderScale(ren, 1.0f, 1.0f);
-    int ow = 0, oh = 0;
-    SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
-    if (ow <= 0 || oh <= 0) return;
-    float wx = g_pad_cx * (float)(ow - 1), wy = g_pad_cy * (float)(oh - 1);
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    int ww = 1280, wh = 720;
+    if (g_win) SDL_GetWindowSize(g_win, &ww, &wh);
+    if (ww <= 0) ww = 1280;
+    if (wh <= 0) wh = 720;
+    const float sx = (float)WIN_W / (float)ww, sy = (float)WIN_H / (float)wh;
+    const float lx = g_pad_cx * (float)WIN_W, ly = g_pad_cy * (float)WIN_H;
     if (sw_cur_load()) {
         if (!g_cur_tex || g_cur_ren != ren) {
             if (g_cur_tex) SDL_DestroyTexture(g_cur_tex);
@@ -5048,28 +5052,20 @@ static void sw_pad_draw(SDL_Renderer *ren) {
             }
         }
         if (g_cur_tex) {
-            float wx0 = wx - (float)g_cur_hx, wy0 = wy - (float)g_cur_hy;
-            float lx0 = 0, ly0 = 0, lx1 = 0, ly1 = 0;
-            if (SDL_RenderCoordinatesFromWindow(ren, wx0, wy0, &lx0, &ly0) &&
-                SDL_RenderCoordinatesFromWindow(ren, wx0 + g_cur_w, wy0 + g_cur_h, &lx1, &ly1)) {
-                SDL_FRect dst = { lx0, ly0, lx1 - lx0, ly1 - ly0 };
-                SDL_SetTextureColorMod(g_cur_tex, 255, 255, 255);
-                SDL_SetTextureAlphaMod(g_cur_tex, 255);
-                SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-                int drew = SDL_RenderTexture(ren, g_cur_tex, NULL, &dst);
-                { static int draw_logged = 0; if (!draw_logged) { draw_logged = 1; fprintf(stderr, "[CURSOR] SDL draw at (%.1f,%.1f) dst %.1fx%.1f ok=%d\n", wx, wy, dst.w, dst.h, drew); } }
-                if (drew) return;
-            }
+            SDL_FRect dst = {
+                lx - (float)g_cur_hx * sx, ly - (float)g_cur_hy * sy,
+                (float)g_cur_w * sx, (float)g_cur_h * sy
+            };
+            SDL_SetTextureColorMod(g_cur_tex, 255, 255, 255);
+            SDL_SetTextureAlphaMod(g_cur_tex, 255);
+            int drew = SDL_RenderTexture(ren, g_cur_tex, NULL, &dst);
+            { static int draw_logged = 0; if (!draw_logged) { draw_logged = 1; fprintf(stderr, "[CURSOR] SDL draw at (%.1f,%.1f) dst %.1fx%.1f ok=%d\n", lx, ly, dst.w, dst.h, drew); } }
+            if (drew) return;
         }
     }
-    float lx = 0, ly = 0, lx2 = 0, ly2 = 0;
-    if (!SDL_RenderCoordinatesFromWindow(ren, wx, wy, &lx, &ly)) return;
-    if (!SDL_RenderCoordinatesFromWindow(ren, wx + 14, wy + 14, &lx2, &ly2)) return;
-    float w = lx2 - lx, h = ly2 - ly;
-    if (w <= 0) w = 12; if (h <= 0) h = 12;
+    float w = 12.0f * sx, h = 12.0f * sy;
     SDL_FRect b = { lx - w * 0.75f, ly - h * 0.75f, w * 1.5f, h * 1.5f };
     SDL_FRect f = { lx - w * 0.5f, ly - h * 0.5f, w, h };
-    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 200); SDL_RenderFillRect(ren, &b);
     SDL_SetRenderDrawColor(ren, 255, 255, 255, 255); SDL_RenderFillRect(ren, &f);
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderRect(ren, &f);

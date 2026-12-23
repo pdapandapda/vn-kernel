@@ -362,7 +362,8 @@ static GLuint sw_gl_shader(GLenum type, const char *src) {
     glShaderSource(s, 1, &src, NULL);
     glCompileShader(s);
     GLint ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    return ok ? s : 0;
+    if (!ok) { char log[256]; GLsizei n = 0; glGetShaderInfoLog(s, sizeof(log), &n, log); fprintf(stderr, "[CURSOR] GL shader: %s\n", log); return 0; }
+    return s;
 }
 static int sw_cur_gl_init(void) {
     if (!sw_cur_load()) return 0;
@@ -373,7 +374,7 @@ static int sw_cur_gl_init(void) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_cur_w, g_cur_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_cur_rgba);
-    const char *vs = "attribute vec2 a_pos; attribute vec2 a_uv; varying vec2 v_uv; void main(){ v_uv=a_uv; gl_Position=vec4(a_pos,0.0,1.0); }";
+    const char *vs = "precision mediump float; attribute vec2 a_pos; attribute vec2 a_uv; varying vec2 v_uv; void main(){ v_uv=a_uv; gl_Position=vec4(a_pos,0.0,1.0); }";
     const char *fs = "precision mediump float; varying vec2 v_uv; uniform sampler2D u_tex; void main(){ gl_FragColor=texture2D(u_tex,v_uv); }";
     GLuint v = sw_gl_shader(GL_VERTEX_SHADER, vs), f = sw_gl_shader(GL_FRAGMENT_SHADER, fs);
     if (!v || !f) { fprintf(stderr, "[CURSOR] GL shader compile failed\n"); return 0; }
@@ -383,7 +384,7 @@ static int sw_cur_gl_init(void) {
     glBindAttribLocation(g_cur_prog, 1, "a_uv");
     glLinkProgram(g_cur_prog);
     GLint ok = 0; glGetProgramiv(g_cur_prog, GL_LINK_STATUS, &ok);
-    if (!ok) { g_cur_prog = 0; fprintf(stderr, "[CURSOR] GL program link failed\n"); return 0; }
+    if (!ok) { char log[256]; GLsizei n = 0; glGetProgramInfoLog(g_cur_prog, sizeof(log), &n, log); g_cur_prog = 0; fprintf(stderr, "[CURSOR] GL program link failed: %s\n", log); return 0; }
     g_cur_u_tex = glGetUniformLocation(g_cur_prog, "u_tex");
     return 1;
 }
