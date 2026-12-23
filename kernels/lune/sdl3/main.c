@@ -18,6 +18,20 @@
 #include <sys/stat.h>
 #include <dirent.h>
 
+#ifdef __SWITCH__
+/* libnx 的 Event 与主程序的 Event 结构重名：包含 libnx 时临时改名。 */
+#define Event LibnxEvent
+#include <switch.h>
+#undef Event
+void userAppInit(void)
+{
+    socketInitializeDefault();
+    nxlinkStdio();
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+}
+#endif
+
 static void sysdata_sync_display(void);
 static void sysdata_apply_display(void);
 static float shake_x(int i);
@@ -5710,6 +5724,11 @@ static SDL_Renderer *create_best_renderer(SDL_Window *win) {
 }
 
 int main(int argc, char **argv) {
+#ifdef __SWITCH__
+    Result rRomfs = romfsInit();
+    if (R_FAILED(rRomfs))
+        fprintf(stderr, "[nx] romfsInit failed: 0x%08x\n", rRomfs);
+#endif
     const char *pac = argc > 1 ? argv[1] : "srp.pac";
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
