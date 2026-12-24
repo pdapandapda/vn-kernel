@@ -1258,6 +1258,10 @@ bool tTVPLayerManager::UpdateToDrawDeviceGPU(tTVPGPULayerCompositor* comp,
     }
 
     const auto t0 = std::chrono::steady_clock::now();
+    // 与 CPU 路径（UpdateToDrawDeviceWithExternalMaterialize）一致：先触发各层
+    // onPaint（Live2D 等外部 GPU 源在这里更新自己的 Vulkan 目标），GPU 合成器
+    // 直接采样该目标纹理（GpuSource->GetTexture()），不做 GPU→CPU 回读物化。
+    Primary->TriggerOnPaintEvents();
     Primary->BeforeCompletion();
     const auto t1 = std::chrono::steady_clock::now();
     const bool ok = comp->Render(Primary, width, height);
