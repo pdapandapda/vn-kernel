@@ -293,29 +293,49 @@ static std::string FindKernelNro(const KernelDesc *k)
     return "";
 }
 
-static std::string LoadLastTarget()
+struct VnrunConfig {
+    std::string last_target;
+    // 传给 krkr 内核的后缀指令：-fps=0/1（左上角 FPS 叠加层，默认关）
+    bool krkr_fps = false;
+    // -render=<auto|vulkan|opengl|software>，auto 时不传参
+    std::string krkr_renderer = "auto";
+};
+static VnrunConfig g_vnrun_cfg;
+
+static VnrunConfig LoadVnrunConfig()
 {
-    std::string out;
+    VnrunConfig cfg;
     FILE *f = fopen("sdmc:/switch/vnrun/vnrun.ini", "rb");
     if (!f) f = fopen("sdmc:/vnrun.ini", "rb");
-    if (!f) return out;
+    if (!f) return cfg;
     char line[1024];
     while (fgets(line, sizeof(line), f)) {
         char *nl = strpbrk(line, "\r\n");
         if (nl) *nl = '\0';
-        if (strncmp(line, "last_target=", 12) == 0) out = line + 12;
+        if (strncmp(line, "last_target=", 12) == 0) {
+            cfg.last_target = line + 12;
+        } else if (strncmp(line, "krkr_fps=", 9) == 0) {
+            const char *v = line + 9;
+            cfg.krkr_fps = !(strcmp(v, "0") == 0 || strcasecmp(v, "off") == 0 ||
+                             strcasecmp(v, "false") == 0 || strcasecmp(v, "no") == 0);
+        } else if (strncmp(line, "krkr_renderer=", 14) == 0) {
+            std::string v = line + 14;
+            if (v == "auto" || v == "vulkan" || v == "opengl" || v == "software")
+                cfg.krkr_renderer = v;
+        }
     }
     fclose(f);
-    return out;
+    return cfg;
 }
 
-static void SaveLastTarget(const std::string &target)
+static void SaveVnrunConfig(const VnrunConfig &cfg)
 {
     mkdir("sdmc:/switch", 0777);
     mkdir("sdmc:/switch/vnrun", 0777);
     FILE *f = fopen("sdmc:/switch/vnrun/vnrun.ini", "wb");
     if (!f) return;
-    fprintf(f, "[vnrun]\nlast_target=%s\n", target.c_str());
+    fprintf(f, "[vnrun]\nlast_target=%s\nkrkr_fps=%d\nkrkr_renderer=%s\n",
+            cfg.last_target.c_str(), cfg.krkr_fps ? 1 : 0, cfg.krkr_renderer.c_str());
     fclose(f);
 }
 
@@ -374,11 +394,20 @@ static bool ChainloadKernel(const std::string &id, const std::string &target_in,
         err = "envSetNextLoad is not supported by the current loader";
         return false;
     }
+    // krkr 支持的命令行后缀选项：FPS 叠加层开关与渲染后端。
+    // 由 vnrun 设置页写入 vnrun.ini，每次启动显式传 -fps=0/1，覆盖内核自身 ini。
+    std::string extra_args;
+    if (id == "krkr") {
+        extra_args += g_vnrun_cfg.krkr_fps ? " -fps=1" : " -fps=0";
+        if (!g_vnrun_cfg.krkr_renderer.empty() && g_vnrun_cfg.krkr_renderer != "auto")
+            extra_args += " -render=" + g_vnrun_cfg.krkr_renderer;
+    }
     char argv[1600];
-    std::snprintf(argv, sizeof(argv), "\"%s\" \"%s\"", nro.c_str(), target.c_str());
+    std::snprintf(argv, sizeof(argv), "\"%s\" \"%s\"%s", nro.c_str(), target.c_str(),
+                  extra_args.c_str());
     Result rc = envSetNextLoad(nro.c_str(), argv);
-    LogLine("[vnrun] chainload kernel=%s nro=%s target=%s rc=0x%x", id.c_str(),
-            nro.c_str(), target.c_str(), (unsigned)rc);
+    LogLine("[vnrun] chainload kernel=%s nro=%s target=%s args=%s rc=0x%x", id.c_str(),
+            nro.c_str(), target.c_str(), extra_args.c_str(), (unsigned)rc);
     if (R_FAILED(rc)) {
         char b[96];
         std::snprintf(b, sizeof(b), "envSetNextLoad failed: 0x%x", (unsigned)rc);
@@ -402,9 +431,31 @@ struct BrowserEntry {
     std::string tag;
 };
 
-enum class LauncherPage { Browse, Settings };
+enum class LauncherPage { Browse, Settings, KernelSettings };
 struct TouchTap { bool tapped = false; float x = 0.0f; float y = 0.0f; };
 static TouchTap g_tap;
+
+// krkr 内核可选渲染后端（与内置选择器一致；auto 表示不传 -render 参数）
+struct RendererOption {
+    const char *key;
+    const char *label;
+    const char *desc;
+};
+static const RendererOption kRendererOptions[] = {
+    {"auto", "自动（推荐）", "跟随默认：Switch 上优先 vulkan，不可用时自动回退"},
+    {"vulkan", "vulkan", "NVK 原生 Vulkan：最快，日常用这个"},
+    {"opengl", "opengl", "EGL / GLES：兼容性更好，但明显更卡"},
+    {"software", "software", "CPU 软渲染：最慢，仅作应急"},
+};
+static constexpr int kRendererOptionCount =
+    int(sizeof(kRendererOptions) / sizeof(kRendererOptions[0]));
+
+static int RendererOptIndexOf(const std::string &value)
+{
+    for (int i = 0; i < kRendererOptionCount; ++i)
+        if (value == kRendererOptions[i].key) return i;
+    return 0;
+}
 
 static float g_ui_scale = 1.0f;
 static constexpr float kGearCx = 1280.0f - 56.0f;
@@ -561,7 +612,8 @@ static int RunFrontend(int argc, char **argv)
     padInitializeDefault(&pad);
 
     std::string current_dir = IsDir("sdmc:/kirikiri") ? "sdmc:/kirikiri" : "sdmc:/";
-    std::string last_target = LoadLastTarget();
+    g_vnrun_cfg = LoadVnrunConfig();
+    std::string last_target = g_vnrun_cfg.last_target;
     std::string wanted_path;
     if (!last_target.empty()) {
         if (IsDir(last_target)) wanted_path = NormalizeDir(last_target);
@@ -584,6 +636,10 @@ static int RunFrontend(int argc, char **argv)
     bool running = true, chainloading = false;
     LauncherPage page = LauncherPage::Browse;
     std::string status_err;
+    int settings_sel = 0;          // 设置页：当前高亮的内核条目
+    int kernel_settings_sel = 0;   // 内核设置页：0=渲染后端 1=FPS 开关
+    std::string kernel_settings_id;
+    int renderer_idx = RendererOptIndexOf(g_vnrun_cfg.krkr_renderer);
 
     auto change_dir = [&](const std::string &next) {
         current_dir = NormalizeDir(next);
@@ -599,7 +655,8 @@ static int RunFrontend(int argc, char **argv)
             /* Remember where the user was browsing rather than the launched
                folder itself: pressing Y on a folder should return to its
                parent listing, not enter the launched folder. */
-            SaveLastTarget(e.type == EntryType::Directory ? current_dir : e.full_path);
+            g_vnrun_cfg.last_target = (e.type == EntryType::Directory ? current_dir : e.full_path);
+            SaveVnrunConfig(g_vnrun_cfg);
             chainloading = true;
             running = false;
         } else {
@@ -635,6 +692,126 @@ static int RunFrontend(int argc, char **argv)
         SDL_FRect header{0, 0, 1280, 86};
         SDL_RenderFillRect(renderer, &header);
 
+        // ---- 内核设置页：krkr 的渲染后端 + FPS 开关，改完立刻写 vnrun.ini ----
+        if (page == LauncherPage::KernelSettings) {
+            const KernelDesc *kd = FindKernel(kernel_settings_id);
+            const bool is_krkr = (kernel_settings_id == "krkr");
+            if (can_act && (kDown & HidNpadButton_Plus)) { running = false; break; }
+            if (can_act && (kDown & HidNpadButton_B)) {
+                cooldown = now + 180;
+                page = LauncherPage::Settings;
+                continue;
+            }
+            if (is_krkr) {
+                if (can_act && (kDown & (HidNpadButton_AnyUp | HidNpadButton_AnyDown))) {
+                    cooldown = now + 150;
+                    kernel_settings_sel = (kernel_settings_sel == 0) ? 1 : 0;
+                    continue;
+                }
+                auto cycle_renderer = [&](int delta) {
+                    renderer_idx = (renderer_idx + delta + kRendererOptionCount) % kRendererOptionCount;
+                    g_vnrun_cfg.krkr_renderer = kRendererOptions[renderer_idx].key;
+                    SaveVnrunConfig(g_vnrun_cfg);
+                    LogLine("[vnrun] krkr renderer -> %s", g_vnrun_cfg.krkr_renderer.c_str());
+                };
+                auto toggle_fps = [&]() {
+                    g_vnrun_cfg.krkr_fps = !g_vnrun_cfg.krkr_fps;
+                    SaveVnrunConfig(g_vnrun_cfg);
+                    LogLine("[vnrun] krkr fps -> %d", (int)g_vnrun_cfg.krkr_fps);
+                };
+                if (can_act) {
+                    if (kDown & (HidNpadButton_Right | HidNpadButton_A)) {
+                        if (kernel_settings_sel == 0) cycle_renderer(1); else toggle_fps();
+                        cooldown = now + 180;
+                        continue;
+                    }
+                    if (kDown & HidNpadButton_Left) {
+                        if (kernel_settings_sel == 0) cycle_renderer(-1); else toggle_fps();
+                        cooldown = now + 180;
+                        continue;
+                    }
+                }
+                if (g_tap.tapped) {
+                    g_tap.tapped = false;
+                    float px = g_tap.x * 1280.0f, py = g_tap.y * 720.0f;
+                    if (px >= 50.0f && px <= 1230.0f) {
+                        if (py >= 140.0f && py <= 218.0f) {
+                            kernel_settings_sel = 0;
+                            cycle_renderer(1);
+                            cooldown = now + 180;
+                            continue;
+                        }
+                        if (py >= 232.0f && py <= 310.0f) {
+                            kernel_settings_sel = 1;
+                            toggle_fps();
+                            cooldown = now + 180;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            DrawText(renderer, font_title,
+                     std::string("设置 / ") + (kd ? std::string(kd->name_zh) + " (" + kd->id + ")" : kernel_settings_id),
+                     50.0f, 22.0f, SDL_Color{240, 244, 255, 255});
+            if (is_krkr) {
+                DrawText(renderer, font_sub, "修改即时保存到 sdmc:/switch/vnrun/vnrun.ini，启动时作为后缀指令传给 krkr",
+                         50.0f, 56.0f, SDL_Color{150, 162, 185, 255});
+                const float row_y[2] = {140.0f, 232.0f};
+                const float row_h = 78.0f;
+                SDL_FRect card0{50.0f, row_y[0], 1180.0f, row_h};
+                SDL_SetRenderDrawColor(renderer, kernel_settings_sel == 0 ? 58 : 40,
+                                       kernel_settings_sel == 0 ? 115 : 48,
+                                       kernel_settings_sel == 0 ? 215 : 66, 255);
+                SDL_RenderFillRect(renderer, &card0);
+                DrawText(renderer, font_item, "后端渲染模式", 74.0f, row_y[0] + 24.0f,
+                         SDL_Color{255, 255, 255, 255});
+                DrawText(renderer, font_item, kRendererOptions[renderer_idx].label, 760.0f,
+                         row_y[0] + 24.0f, SDL_Color{255, 255, 255, 255});
+
+                SDL_FRect card1{50.0f, row_y[1], 1180.0f, row_h};
+                SDL_SetRenderDrawColor(renderer, kernel_settings_sel == 1 ? 58 : 40,
+                                       kernel_settings_sel == 1 ? 115 : 48,
+                                       kernel_settings_sel == 1 ? 215 : 66, 255);
+                SDL_RenderFillRect(renderer, &card1);
+                DrawText(renderer, font_item, "左上角显示 FPS", 74.0f, row_y[1] + 24.0f,
+                         SDL_Color{255, 255, 255, 255});
+                DrawText(renderer, font_item, g_vnrun_cfg.krkr_fps ? "开" : "关", 760.0f,
+                         row_y[1] + 24.0f,
+                         g_vnrun_cfg.krkr_fps ? SDL_Color{140, 235, 170, 255}
+                                               : SDL_Color{230, 160, 150, 255});
+                std::string desc;
+                if (kernel_settings_sel == 0)
+                    desc = std::string("说明: ") + kRendererOptions[renderer_idx].desc +
+                           "    （右 / A: 下一个，左: 上一个，点条目切换）";
+                else
+                    desc = "说明: 默认关闭；开启后启动 krkr 附加 -fps=1（游戏内 Y 键仍可临时切换）";
+                DrawText(renderer, font_sub, desc, 50.0f, 342.0f, SDL_Color{185, 198, 224, 255});
+                DrawText(renderer, font_sub,
+                         "核内实际参数: -fps=" + std::string(g_vnrun_cfg.krkr_fps ? "1" : "0") +
+                             " -render=" + g_vnrun_cfg.krkr_renderer,
+                         50.0f, 384.0f, SDL_Color{150, 162, 185, 255});
+            } else {
+                DrawText(renderer, font_sub, "该内核目前没有可调节的设置项。", 74.0f, 150.0f,
+                         SDL_Color{185, 198, 224, 255});
+                std::string nro = kd ? FindKernelNro(kd) : "";
+                DrawText(renderer, font_sub, nro.empty() ? "未找到内核 NRO" : ("内核 NRO: " + nro),
+                         74.0f, 196.0f,
+                         nro.empty() ? SDL_Color{255, 170, 150, 255} : SDL_Color{150, 235, 180, 255});
+            }
+            SDL_SetRenderDrawColor(renderer, 26, 31, 44, 255);
+            SDL_FRect kfooter{0, 650, 1280, 70};
+            SDL_RenderFillRect(renderer, &kfooter);
+            DrawText(renderer, font_sub,
+                     is_krkr ? "上 / 下: 选择  左 / 右 / A: 切换（点条目也可）  B: 返回设置   +: 退出"
+                             : "B: 返回设置    +: 退出",
+                     50.0f, 668.0f, SDL_Color{185, 198, 224, 255});
+            SDL_RenderPresent(renderer);
+            SDL_Delay(16);
+            continue;
+        }
+
+        // ---- 设置页：内核状态列表，进入条目后配置该内核（krkr: FPS 开关 / 渲染后端）----
         if (page == LauncherPage::Settings) {
             if (can_act && (kDown & HidNpadButton_Plus)) { running = false; break; }
             if (can_act && (kDown & HidNpadButton_B)) {
@@ -642,28 +819,71 @@ static int RunFrontend(int argc, char **argv)
                 page = LauncherPage::Browse;
                 continue;
             }
+            if (can_act && (kDown & HidNpadButton_AnyUp)) {
+                cooldown = now + 150;
+                settings_sel = (settings_sel + kKernelCount - 1) % kKernelCount;
+                continue;
+            }
+            if (can_act && (kDown & HidNpadButton_AnyDown)) {
+                cooldown = now + 150;
+                settings_sel = (settings_sel + 1) % kKernelCount;
+                continue;
+            }
+            bool open_sel = can_act && ((kDown & HidNpadButton_A) || (kDown & HidNpadButton_Y));
+            if (g_tap.tapped) {
+                g_tap.tapped = false;
+                float px = g_tap.x * 1280.0f, py = g_tap.y * 720.0f;
+                if (px >= 50.0f && px <= 1230.0f && py >= 110.0f) {
+                    int row = int((py - 110.0f) / 78.0f);
+                    if (row >= 0 && row < kKernelCount) {
+                        settings_sel = row;
+                        open_sel = true;
+                    }
+                }
+                cooldown = now + 180;
+            }
+            if (open_sel) {
+                cooldown = now + 180;
+                kernel_settings_id = kKernels[settings_sel].id;
+                kernel_settings_sel = 0;
+                if (kernel_settings_id == "krkr")
+                    renderer_idx = RendererOptIndexOf(g_vnrun_cfg.krkr_renderer);
+                page = LauncherPage::KernelSettings;
+                continue;
+            }
             DrawText(renderer, font_title, "设置 / 内核状态", 50.0f, 22.0f, SDL_Color{240, 244, 255, 255});
-            DrawText(renderer, font_sub, "内核 NRO 请放在 sdmc:/switch/vnrun/kernels/<id>.nro",
+            DrawText(renderer, font_sub, "选择内核条目进入设置（krkr: FPS 开关 / 后端渲染模式）",
                      50.0f, 56.0f, SDL_Color{150, 162, 185, 255});
             const float row_y0 = 110.0f, row_h = 78.0f;
             for (int i = 0; i < kKernelCount; ++i) {
                 const KernelDesc *k = &kKernels[i];
                 float y = row_y0 + i * row_h;
+                bool sel = (i == settings_sel);
                 SDL_FRect card{50.0f, y, 1180.0f, row_h - 8.0f};
                 std::string nro = FindKernelNro(k);
                 bool ok = !nro.empty();
-                SDL_SetRenderDrawColor(renderer, ok ? 36 : 56, ok ? 82 : 38, ok ? 104 : 50, 255);
+                SDL_SetRenderDrawColor(renderer,
+                                       sel ? 58 : (ok ? 36 : 56),
+                                       sel ? 115 : (ok ? 82 : 38),
+                                       sel ? 215 : (ok ? 104 : 50), 255);
                 SDL_RenderFillRect(renderer, &card);
                 DrawText(renderer, font_item, std::string(k->name_zh) + " (" + k->id + ")", 74.0f, y + 8.0f,
                          SDL_Color{255, 255, 255, 255});
                 DrawText(renderer, font_sub, ok ? nro : "未找到 NRO", 74.0f, y + 38.0f,
                          ok ? SDL_Color{150, 235, 180, 255} : SDL_Color{255, 170, 150, 255});
+                if (std::string(k->id) == "krkr") {
+                    DrawText(renderer, font_sub,
+                             "渲染: " + std::string(kRendererOptions[renderer_idx].label) +
+                                 "   FPS: " + (g_vnrun_cfg.krkr_fps ? "开" : "关"),
+                             760.0f, y + 20.0f, SDL_Color{200, 220, 255, 255});
+                }
             }
             SDL_SetRenderDrawColor(renderer, 26, 31, 44, 255);
             SDL_FRect footer{0, 650, 1280, 70};
             SDL_RenderFillRect(renderer, &footer);
-            DrawText(renderer, font_sub, "B: 返回列表    +: 退出", 50.0f, 668.0f,
-                     SDL_Color{185, 198, 224, 255});
+            DrawText(renderer, font_sub,
+                     "上 / 下: 选择条目   A / 点击: 进入设置   B: 返回列表   +: 退出",
+                     50.0f, 668.0f, SDL_Color{185, 198, 224, 255});
             SDL_RenderPresent(renderer);
             SDL_Delay(16);
             continue;
