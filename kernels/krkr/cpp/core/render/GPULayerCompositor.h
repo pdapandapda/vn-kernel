@@ -105,4 +105,26 @@ private:
     class tTVPBaseTexture* transScratch_ = nullptr;
     uint64_t frameId_ = 0;
     bool rendered_ = false;
+
+public:
+    // 性能诊断：最近一次 Render 的细分耗时（ms）与计数（不论快慢都填，供上层汇总打印）
+    struct RenderProf
+    {
+        double totalMs = 0;
+        double uploadMs = 0;     // 普通图层 CU texture 上传到 GPU
+        double transMs = 0;      // 叶子层 divisible 转场 CPU 计算 + 上传
+        double drawMs = 0;       // DrawRect（录制 mesh 命令）
+        double targetMs = 0;     // 新建 RenderTarget（组目标/合成目标）
+        int uploads = 0;
+        int transLayers = 0;      // CPU 转场层数（transScratch 逐像素 + 整张上传）
+        int gpuTransLayers = 0;   // GPU 直接混合的转场层数（crossfade vk2d_trans）
+        int images = 0;
+        int nodes = 0;
+        int newTargets = 0;
+        uint64_t uploadBytes = 0;
+    };
+    const RenderProf& LastRenderProf() const { return prof_; }
+
+private:
+    RenderProf prof_;
 };

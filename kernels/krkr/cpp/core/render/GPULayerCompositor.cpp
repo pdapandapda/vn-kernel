@@ -9,8 +9,11 @@
 #include "Platform.h"
 #include "TVPDebug.h"
 #include "tjsNativeLayer.h"
+#include "transhandler.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <atomic>
@@ -63,6 +66,12 @@ inline tTVPRect IntersectRect(const tTVPRect& a, const tTVPRect& b)
 inline float Clamp01(float v)
 {
     return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+}
+inline uint64_t NowUs()
+{
+    return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
 }
 } // namespace
 
@@ -197,7 +206,9 @@ void* tTVPGPULayerCompositor::EnsureSourceTexture(iTVPTexture2D* cpuTex)
     {
         if (e->gpu)
             backend_->DestroyTexture(e->gpu);
+        const uint64_t ct0 = NowUs();
         e->gpu = backend_->CreateTexture(w, h);
+        prof_.targetMs += (double)(NowUs() - ct0) / 1000.0;
         e->width = w;
         e->height = h;
         e->version = 0;
@@ -206,11 +217,15 @@ void* tTVPGPULayerCompositor::EnsureSourceTexture(iTVPTexture2D* cpuTex)
     }
     if (e->instanceId != inst || e->version != ver || ver == 0)
     {
+        const uint64_t ut0 = NowUs();
         const void* pixels = cpuTex->GetScanLineForRead(0);
         const int pitch = cpuTex->GetPitch();
         if (!pixels || pitch <= 0)
             { g_gpuLayerFailLine.store(__LINE__, std::memory_order_relaxed); return nullptr; }
         backend_->UpdateTexture(e->gpu, (const uint8_t*)pixels, w, h, pitch);
+        prof_.uploadMs += (double)(NowUs() - ut0) / 1000.0;
+        prof_.uploads++;
+        prof_.uploadBytes += (uint64_t)w * (uint64_t)h * 4ull;
         e->instanceId = inst;
         e->version = ver;
     }
@@ -248,11 +263,61 @@ bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
     if (!useGpuSource && node->InTransition && !node->TransWithChildren &&
         node->DivisibleTransHandler)
     {
-        // 叶子层可分割转场（如 KAG 的 transFrom/transTo）：在 CPU 上按当前进度计算
-        // 该图层的转场结果（与 CPU 路径同一 handler），再上传成普通 GPU 纹理参与
-        // 本帧 GPU 合成；这样其余图层（尤其 Live2D Vulkan 直读目标）不再整帧回退
-        // CPU，也不会物化/显示静态回退图。
-        int tw = (int)bmp->GetWidth();
+        // GPU crossfade：内置 crossfade handler 实现 iTVPGpuTransProvider，
+        // 直接在两块 GPU 纹理间按 phase 混合（vk2d_trans.frag），不再 CPU
+        // 逐像素算完整层（DoDivisibleTransition）+ 整张 UpdateTexture 上传。
+        // 其他 handler（universal/scroll/插件）暂沿用下面的 CPU 路径。
+        bool gpuTransDone = false;
+        if (node->TransSrc && node->TransSrc->MainImage && node->DivisibleTransHandler)
+        {
+            const auto* gpuProv =
+                dynamic_cast<const iTVPGpuTransProvider*>(node->DivisibleTransHandler);
+            tTVPGpuTransDesc td;
+            if (gpuProv && gpuProv->GetGpuTransDesc(&td) && td.Kind == gttCrossFade)
+            {
+                iTVPTexture2D* t1 = bmp->GetTexture();
+                iTVPTexture2D* t2 = node->TransSrc->MainImage->GetTexture();
+                const int gtw = t1 ? (int)t1->GetWidth() : 0;
+                const int gth = t1 ? (int)t1->GetHeight() : 0;
+                if (t1 && t2 && gtw > 0 && gth > 0 && (int)t2->GetWidth() == gtw &&
+                    (int)t2->GetHeight() == gth)
+                {
+                    void* g1 = EnsureSourceTexture(t1);
+                    void* g2 = EnsureSourceTexture(t2);
+                    GroupTarget* tgtTmp = (g1 && g2) ? AcquireGroupTarget(gtw, gth) : nullptr;
+                    if (g1 && g2 && tgtTmp)
+                    {
+                        backend_->SetTarget(tgtTmp->handle);
+                        backend_->ClearTarget(true);
+                        // CPU 公式：src1 + ((src2 - src1) * phaseByte >> 8)，
+                        // phaseByte = Phase（0..PhaseMax=255）；到 PhaseMax 时整图取 src2。
+                        const float phase =
+                            td.Phase >= td.PhaseMax ? 1.0f : (float)td.Phase / 256.0f;
+                        const bool mixed = backend_->DrawCrossFade(
+                            g1, g2, 0.0f, 0.0f, (float)gtw, (float)gth, 0.0f, 0.0f, 1.0f, 1.0f,
+                            phase);
+                        backend_->SetTarget(ctx.target);
+                        if (mixed)
+                        {
+                            // 混合结果作为本层图像，下面统一按本层 blend/opacity 画到目标
+                            gpu = backend_->GetTargetTexture(tgtTmp->handle);
+                            iw = gtw;
+                            ih = gth;
+                            useGpuSource = false;
+                            gpuTransDone = true;
+                            prof_.gpuTransLayers++;
+                        }
+                    }
+                }
+            }
+        }
+        if (!gpuTransDone)
+        {
+            // 叶子层可分割转场（CPU 路径：universal/scroll/无 GPU 后端/插件 handler）：
+            // 在 CPU 上按当前进度计算该图层的转场结果，再上传成普通 GPU 纹理参与
+            // 本帧 GPU 合成；这样其余图层（尤其 Live2D Vulkan 直读目标）不再整帧回退
+            // CPU，也不会物化/显示静态回退图。
+            int tw = (int)bmp->GetWidth();
         int th = (int)bmp->GetHeight();
         if (tw <= 0 || th <= 0)
             return GpuFail(__LINE__);
@@ -286,16 +351,20 @@ bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
         else if ((int)transScratch_->GetWidth() != tw ||
                  (int)transScratch_->GetHeight() != th)
             transScratch_->SetSize(tw, th);
-        tTVPRect sr(0, 0, tw, th);
-        transScratch_->Fill(sr, 0);
-        node->DoDivisibleTransition(transScratch_, 0, 0, sr);
-        backend_->UpdateTexture(tt->gpu,
-                                (const uint8_t*)transScratch_->GetScanLine(0),
-                                tw, th, transScratch_->GetPitchBytes());
-        gpu = tt->gpu;
-        iw = tw;
-        ih = th;
-        useGpuSource = false;
+            const uint64_t tt0 = NowUs();
+            tTVPRect sr(0, 0, tw, th);
+            transScratch_->Fill(sr, 0);
+            node->DoDivisibleTransition(transScratch_, 0, 0, sr);
+            backend_->UpdateTexture(tt->gpu,
+                                    (const uint8_t*)transScratch_->GetScanLine(0),
+                                    tw, th, transScratch_->GetPitchBytes());
+            prof_.transMs += (double)(NowUs() - tt0) / 1000.0;
+            prof_.transLayers++;
+            gpu = tt->gpu;
+            iw = tw;
+            ih = th;
+            useGpuSource = false;
+        }
     }
     else if (!useGpuSource)
     {
@@ -350,9 +419,14 @@ bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
         v1 = (float)sy1 / (float)ih;
     }
 
-    backend_->SetBlend(blendMode, Clamp01(opacity), nullptr, nullptr);
-    backend_->DrawRect(gpu, (float)(vis.left - ctx.ox), (float)(vis.top - ctx.oy),
-                       (float)vis.get_width(), (float)vis.get_height(), u0, v0, u1, v1);
+    {
+        const uint64_t dt0 = NowUs();
+        backend_->SetBlend(blendMode, Clamp01(opacity), nullptr, nullptr);
+        backend_->DrawRect(gpu, (float)(vis.left - ctx.ox), (float)(vis.top - ctx.oy),
+                           (float)vis.get_width(), (float)vis.get_height(), u0, v0, u1, v1);
+        prof_.drawMs += (double)(NowUs() - dt0) / 1000.0;
+        prof_.images++;
+    }
     return true;
 }
 
@@ -370,9 +444,13 @@ void tTVPGPULayerCompositor::DrawSolidRect(const tTVPRect& rectCanvas,
                           (float)((colorBytes >> 8) & 0xff) / 255.0f,
                           (float)((colorBytes >> 16) & 0xff) / 255.0f,
                           (float)((colorBytes >> 24) & 0xff) / 255.0f};
-    backend_->SetBlend(mode, 1.0f, col, nullptr);
-    backend_->DrawRect(dummyTex_, (float)(r.left - ctx.ox), (float)(r.top - ctx.oy),
-                       (float)r.get_width(), (float)r.get_height());
+    {
+        const uint64_t dt0 = NowUs();
+        backend_->SetBlend(mode, 1.0f, col, nullptr);
+        backend_->DrawRect(dummyTex_, (float)(r.left - ctx.ox), (float)(r.top - ctx.oy),
+                           (float)r.get_width(), (float)r.get_height());
+        prof_.drawMs += (double)(NowUs() - dt0) / 1000.0;
+    }
 }
 
 tTVPGPULayerCompositor::GroupTarget* tTVPGPULayerCompositor::AcquireGroupTarget(int w, int h)
@@ -393,7 +471,10 @@ tTVPGPULayerCompositor::GroupTarget* tTVPGPULayerCompositor::AcquireGroupTarget(
         best->usedFrame = frameId_;
         return best;
     }
+    const uint64_t gt0 = NowUs();
     void* handle = backend_->CreateTarget(w, h);
+    prof_.targetMs += (double)(NowUs() - gt0) / 1000.0;
+    prof_.newTargets++;
     if (!handle)
         return nullptr;
     auto* g = new GroupTarget();
@@ -414,6 +495,7 @@ bool tTVPGPULayerCompositor::RenderNode(tTJSNI_BaseLayer* node,
 {
     if (!node)
         return true;
+    prof_.nodes++;
     if (!isRoot)
     {
         if (!node->Visible || node->Opacity == 0)
@@ -601,13 +683,17 @@ bool tTVPGPULayerCompositor::RenderNode(tTJSNI_BaseLayer* node,
                 void* groupTex = backend_->GetTargetTexture(gt->handle);
                 if (!groupTex)
                     return GpuFail(__LINE__);
-                backend_->SetTarget(ctx.target);
-                backend_->SetBlend(Backend::BM_PREMUL_OVER, (float)opa / 255.0f, nullptr,
-                                   nullptr);
-                backend_->DrawRect(groupTex, (float)(clip.left - ctx.ox),
-                                   (float)(clip.top - ctx.oy), (float)gw, (float)gh, 0.0f, 0.0f,
-                                   (float)gw / (float)gt->width,
-                                   (float)gh / (float)gt->height);
+                {
+                    const uint64_t dt0 = NowUs();
+                    backend_->SetTarget(ctx.target);
+                    backend_->SetBlend(Backend::BM_PREMUL_OVER, (float)opa / 255.0f, nullptr,
+                                       nullptr);
+                    backend_->DrawRect(groupTex, (float)(clip.left - ctx.ox),
+                                       (float)(clip.top - ctx.oy), (float)gw, (float)gh, 0.0f, 0.0f,
+                                       (float)gw / (float)gt->width,
+                                       (float)gh / (float)gt->height);
+                    prof_.drawMs += (double)(NowUs() - dt0) / 1000.0;
+                }
                 return true;
             }
             // 叶子 alpha 层（或只有隐藏子层）
@@ -673,6 +759,8 @@ bool tTVPGPULayerCompositor::RenderNode(tTJSNI_BaseLayer* node,
 
 bool tTVPGPULayerCompositor::Render(tTJSNI_BaseLayer* primary, int width, int height)
 {
+    const uint64_t rStart = NowUs();
+    prof_ = RenderProf();
     rendered_ = false;
     g_gpuLayerFailLine.store(0, std::memory_order_relaxed);
     if (!primary || width <= 0 || height <= 0)
@@ -708,7 +796,10 @@ bool tTVPGPULayerCompositor::Render(tTJSNI_BaseLayer* primary, int width, int he
     }
     if (!compositeTarget_)
     {
+        const uint64_t ct0 = NowUs();
         compositeTarget_ = backend_->CreateTarget(width, height);
+        prof_.targetMs += (double)(NowUs() - ct0) / 1000.0;
+        prof_.newTargets++;
         if (!compositeTarget_)
             return GpuFail(__LINE__);
     }
@@ -742,9 +833,26 @@ bool tTVPGPULayerCompositor::Render(tTJSNI_BaseLayer* primary, int width, int he
     rootCtx.insideAlphaGroup = false;
     rootCtx.depth = 0;
     tTVPRect canvas(0, 0, width, height);
-    if (!RenderNode(primary, 0, 0, canvas, rootCtx, true))
+    const bool renderOk = RenderNode(primary, 0, 0, canvas, rootCtx, true);
+    prof_.totalMs = (double)(NowUs() - rStart) / 1000.0;
+    if (prof_.totalMs >= 100.0)
+    {
+        std::fprintf(stderr,
+                     "[GPUCOMP] total=%.1fms upload=%.1fms(%d张,%.1fMB) trans=%.1fms(%d层) "
+                     "draw=%.1fms target=%.1fms(%d) nodes=%d imgs=%d gputrans=%d ok=%d\n",
+                     prof_.totalMs, prof_.uploadMs, prof_.uploads,
+                     (double)prof_.uploadBytes / (1024.0 * 1024.0), prof_.transMs,
+                     prof_.transLayers, prof_.drawMs, prof_.targetMs, prof_.newTargets,
+                     prof_.nodes, prof_.images, prof_.gpuTransLayers, (int)renderOk);
+    }
+    if (!renderOk)
     {
         // 不覆盖内部具体的失败行号（RenderNode 内已通过 GpuFail 记录）
+        std::fprintf(stderr,
+                     "[GPUFALL] render line=%d type=%d opa=%d img=%d child=%d premul=%d depth=%d\n",
+                     g_gpuLayerFailLine.load(), g_failType.load(), g_failOpa.load(),
+                     g_failImg.load(), g_failChildren.load(), g_failPremul.load(),
+                     g_failDepth.load());
         rendered_ = false;
         return false;
     }
