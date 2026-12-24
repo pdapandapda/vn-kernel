@@ -263,17 +263,20 @@ bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
     if (!useGpuSource && node->InTransition && !node->TransWithChildren &&
         node->DivisibleTransHandler)
     {
-        // GPU crossfade：内置 crossfade handler 实现 iTVPGpuTransProvider，
-        // 直接在两块 GPU 纹理间按 phase 混合（vk2d_trans.frag），不再 CPU
-        // 逐像素算完整层（DoDivisibleTransition）+ 整张 UpdateTexture 上传。
-        // 其他 handler（universal/scroll/插件）暂沿用下面的 CPU 路径。
+        // GPU 转场：内置 crossfade / scroll handler 实现 iTVPGpuTransProvider，
+        // 直接在 GPU 上产出整层转场结果，不再 CPU 逐像素算完整层
+        // （DoDivisibleTransition）+ 整张 UpdateTexture 上传。
+        //   - crossfade : vk2d_trans.frag 双纹理按 phase 线性混合
+        //   - scroll    : 两张源图按 from/stay 平移，拆成互不重叠矩形用 BM_COPY 拼接
+        // 其他 handler（universal/插件）暂沿用下面的 CPU 路径。
         bool gpuTransDone = false;
         if (node->TransSrc && node->TransSrc->MainImage && node->DivisibleTransHandler)
         {
             const auto* gpuProv =
                 dynamic_cast<const iTVPGpuTransProvider*>(node->DivisibleTransHandler);
             tTVPGpuTransDesc td;
-            if (gpuProv && gpuProv->GetGpuTransDesc(&td) && td.Kind == gttCrossFade)
+            if (gpuProv && gpuProv->GetGpuTransDesc(&td) &&
+                (td.Kind == gttCrossFade || td.Kind == gttScroll))
             {
                 iTVPTexture2D* t1 = bmp->GetTexture();
                 iTVPTexture2D* t2 = node->TransSrc->MainImage->GetTexture();
@@ -289,17 +292,108 @@ bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
                     {
                         backend_->SetTarget(tgtTmp->handle);
                         backend_->ClearTarget(true);
-                        // CPU 公式：src1 + ((src2 - src1) * phaseByte >> 8)，
-                        // phaseByte = Phase（0..PhaseMax=255）；到 PhaseMax 时整图取 src2。
-                        const float phase =
-                            td.Phase >= td.PhaseMax ? 1.0f : (float)td.Phase / 256.0f;
-                        const bool mixed = backend_->DrawCrossFade(
-                            g1, g2, 0.0f, 0.0f, (float)gtw, (float)gth, 0.0f, 0.0f, 1.0f, 1.0f,
-                            phase);
+                        bool mixed = false;
+                        if (td.Kind == gttCrossFade)
+                        {
+                            // CPU 公式：src1 + ((src2 - src1) * phaseByte >> 8)，
+                            // phaseByte = Phase（0..PhaseMax=255）；到 PhaseMax 时整图取 src2。
+                            const float phase =
+                                td.Phase >= td.PhaseMax ? 1.0f : (float)td.Phase / 256.0f;
+                            mixed = backend_->DrawCrossFade(g1, g2, 0.0f, 0.0f, (float)gtw,
+                                                            (float)gth, 0.0f, 0.0f, 1.0f, 1.0f,
+                                                            phase);
+                        }
+                        else
+                        {
+                            // scroll：与 tTVPScrollDivisibleData::Blend 同一套平移/优先级
+                            // 矩形计算。目标为层大小 (gtw,gth) 的临时目标（清空透明），
+                            // 两图各取交集矩形直接拷贝（两块区域经优先级裁切后不重叠）。
+                            // tTVPScrollTransFrom: 0=Left 1=Top 2=Right 3=Bottom
+                            // tTVPScrollTransStay: 0=NoStay 1=StayDest(src2 优先) 2=StaySrc(src1 优先)
+                            const tjs_int phase = td.Phase;
+                            const tjs_int from = td.From, stay = td.Stay;
+                            tjs_int src1left = 0, src1top = 0, src2left = 0, src2top = 0;
+                            switch (from)
+                            {
+                                case 0:
+                                    if (stay == 0) { src1left = phase; src2left = phase - gtw; }
+                                    else if (stay == 1) { src2left = phase - gtw; }
+                                    else { src1left = phase; }
+                                    break;
+                                case 1:
+                                    if (stay == 0) { src1top = phase; src2top = phase - gth; }
+                                    else if (stay == 1) { src2top = phase - gth; }
+                                    else { src1top = phase; }
+                                    break;
+                                case 2:
+                                    if (stay == 0) { src1left = -phase; src2left = gtw - phase; }
+                                    else if (stay == 1) { src2left = gtw - phase; }
+                                    else { src1left = -phase; }
+                                    break;
+                                default:
+                                    if (stay == 0) { src1top = -phase; src2top = gth - phase; }
+                                    else if (stay == 1) { src2top = gth - phase; }
+                                    else { src1top = -phase; }
+                                    break;
+                            }
+                            tjs_int r1l = src1left, r1t = src1top, r1r = gtw + src1left,
+                                   r1b = gth + src1top;
+                            tjs_int r2l = src2left, r2t = src2top, r2r = gtw + src2left,
+                                   r2b = gth + src2top;
+                            if (stay == 1)
+                            {
+                                if (from == 0 || from == 2)
+                                {
+                                    if (r2r >= r1l && r2r < r1r) r1l = r2r;
+                                    if (r2l >= r1l && r2l < r1r) r1r = r2l;
+                                }
+                                else
+                                {
+                                    if (r2b >= r1t && r2b < r1b) r1t = r2b;
+                                    if (r2t >= r1t && r2t < r1b) r1b = r2t;
+                                }
+                            }
+                            else if (stay == 2)
+                            {
+                                if (from == 0 || from == 2)
+                                {
+                                    if (r1r >= r2l && r1r < r2r) r2l = r1r;
+                                    if (r1l >= r2l && r1l < r2r) r2r = r1l;
+                                }
+                                else
+                                {
+                                    if (r1b >= r2t && r1b < r2b) r2t = r1b;
+                                    if (r1t >= r2t && r1t < r2b) r2b = r1t;
+                                }
+                            }
+                            auto scrollBlit = [&](void* g, tjs_int rl, tjs_int rt, tjs_int rr,
+                                                  tjs_int rb, tjs_int offx,
+                                                  tjs_int offy) -> bool {
+                                const tjs_int il = std::max<tjs_int>(rl, 0);
+                                const tjs_int it = std::max<tjs_int>(rt, 0);
+                                const tjs_int ir = std::min<tjs_int>(rr, gtw);
+                                const tjs_int ib = std::min<tjs_int>(rb, gth);
+                                if (il >= ir || it >= ib)
+                                    return true;
+                                const tjs_int sx = il - offx, sy = it - offy;
+                                const tjs_int sw = ir - il, sh = ib - it;
+                                if (sx < 0 || sy < 0 || sx + sw > gtw || sy + sh > gth)
+                                    return false;
+                                backend_->SetBlend(Backend::BM_COPY, 1.0f, nullptr, nullptr);
+                                backend_->DrawRect(g, (float)il, (float)it, (float)sw,
+                                                   (float)sh, (float)sx / (float)gtw,
+                                                   (float)sy / (float)gth,
+                                                   (float)(sx + sw) / (float)gtw,
+                                                   (float)(sy + sh) / (float)gth);
+                                return true;
+                            };
+                            mixed = scrollBlit(g1, r1l, r1t, r1r, r1b, src1left, src1top) &&
+                                    scrollBlit(g2, r2l, r2t, r2r, r2b, src2left, src2top);
+                        }
                         backend_->SetTarget(ctx.target);
                         if (mixed)
                         {
-                            // 混合结果作为本层图像，下面统一按本层 blend/opacity 画到目标
+                            // 转场结果作为本层图像，下面统一按本层 blend/opacity 画到目标
                             gpu = backend_->GetTargetTexture(tgtTmp->handle);
                             iw = gtw;
                             ih = gth;
