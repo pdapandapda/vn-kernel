@@ -57,6 +57,9 @@ void TVPUnlockCompositor();
 void TVPGetCompositorLockStats(double* waitMs, int* waitCount, double* maxMs);
 // 给当前线程起个名字，锁等待/长持有日志里能看出是哪个线程（"main" / "present"）
 void TVPNameCompositorThread(const char* name);
+// 是否正在 GPU 图层合成（GPULayerCompositor::Render）期间：tjsNativeLayer 用它
+// 跳过只有 CPU 转场才需要的整树 Complete() 快照（TransWithChildren+tutDivisible）。
+bool TVPIsGPULayerCompositing();
 
 class tTVPCompositorLock
 {

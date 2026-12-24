@@ -31,6 +31,14 @@ static bool GpuFail(int line)
     g_gpuLayerFailLine.store(line, std::memory_order_relaxed);
     return false;
 }
+namespace
+{
+bool s_gpuLayerCompositing = false;
+}
+bool krkrsdl3::TVPIsGPULayerCompositing()
+{
+    return s_gpuLayerCompositing;
+}
 namespace krkrsdl3
 {
 void TVPGetGpuLayerFailLine(int* line)
@@ -304,6 +312,230 @@ void* tTVPGPULayerCompositor::EnsureRuleTexture(iTVPScanLineProvider* rule, int 
     return gpu;
 }
 
+bool tTVPGPULayerCompositor::DrawScrollMix(void* g1, void* g2, int gtw, int gth,
+                                            const tTVPGpuTransDesc& td)
+{
+    // scroll：与 tTVPScrollDivisibleData::Blend 同一套平移/优先级矩形计算。
+    // 目标为层大小 (gtw,gth) 的临时目标（调用方已 SetTarget 并清空为透明），
+    // 两图各取交集矩形直接拷贝（两块区域经优先级裁切后不重叠）。
+    // tTVPScrollTransFrom: 0=Left 1=Top 2=Right 3=Bottom
+    // tTVPScrollTransStay: 0=NoStay 1=StayDest(src2 优先) 2=StaySrc(src1 优先)
+    const tjs_int phase = td.Phase;
+    const tjs_int from = td.From, stay = td.Stay;
+    tjs_int src1left = 0, src1top = 0, src2left = 0, src2top = 0;
+    switch (from)
+    {
+        case 0:
+            if (stay == 0) { src1left = phase; src2left = phase - gtw; }
+            else if (stay == 1) { src2left = phase - gtw; }
+            else { src1left = phase; }
+            break;
+        case 1:
+            if (stay == 0) { src1top = phase; src2top = phase - gth; }
+            else if (stay == 1) { src2top = phase - gth; }
+            else { src1top = phase; }
+            break;
+        case 2:
+            if (stay == 0) { src1left = -phase; src2left = gtw - phase; }
+            else if (stay == 1) { src2left = gtw - phase; }
+            else { src1left = -phase; }
+            break;
+        default:
+            if (stay == 0) { src1top = -phase; src2top = gth - phase; }
+            else if (stay == 1) { src2top = gth - phase; }
+            else { src1top = -phase; }
+            break;
+    }
+    tjs_int r1l = src1left, r1t = src1top, r1r = gtw + src1left, r1b = gth + src1top;
+    tjs_int r2l = src2left, r2t = src2top, r2r = gtw + src2left, r2b = gth + src2top;
+    if (stay == 1)
+    {
+        if (from == 0 || from == 2)
+        {
+            if (r2r >= r1l && r2r < r1r) r1l = r2r;
+            if (r2l >= r1l && r2l < r1r) r1r = r2l;
+        }
+        else
+        {
+            if (r2b >= r1t && r2b < r1b) r1t = r2b;
+            if (r2t >= r1t && r2t < r1b) r1b = r2t;
+        }
+    }
+    else if (stay == 2)
+    {
+        if (from == 0 || from == 2)
+        {
+            if (r1r >= r2l && r1r < r2r) r2l = r1r;
+            if (r1l >= r2l && r1l < r2r) r2r = r1l;
+        }
+        else
+        {
+            if (r1b >= r2t && r1b < r2b) r2t = r1b;
+            if (r1t >= r2t && r1t < r2b) r2b = r1t;
+        }
+    }
+    auto scrollBlit = [&](void* g, tjs_int rl, tjs_int rt, tjs_int rr, tjs_int rb, tjs_int offx,
+                          tjs_int offy) -> bool {
+        const tjs_int il = std::max<tjs_int>(rl, 0);
+        const tjs_int it = std::max<tjs_int>(rt, 0);
+        const tjs_int ir = std::min<tjs_int>(rr, gtw);
+        const tjs_int ib = std::min<tjs_int>(rb, gth);
+        if (il >= ir || it >= ib)
+            return true;
+        const tjs_int sx = il - offx, sy = it - offy;
+        const tjs_int sw = ir - il, sh = ib - it;
+        if (sx < 0 || sy < 0 || sx + sw > gtw || sy + sh > gth)
+            return false;
+        backend_->SetBlend(Backend::BM_COPY, 1.0f, nullptr, nullptr);
+        backend_->DrawRect(g, (float)il, (float)it, (float)sw, (float)sh, (float)sx / (float)gtw,
+                           (float)sy / (float)gth, (float)(sx + sw) / (float)gtw,
+                           (float)(sy + sh) / (float)gth);
+        return true;
+    };
+    return scrollBlit(g1, r1l, r1t, r1r, r1b, src1left, src1top) &&
+           scrollBlit(g2, r2l, r2t, r2r, r2b, src2left, src2top);
+}
+
+// TransWithChildren 整树转场（GPU）：
+//   1. 自身子树 → t1 ；TransSrc 子树 → t2（临时目标，相对各自 Rect 原点）
+//   2. crossfade / scroll / universal 在 GPU 上混合到 tm
+//   3. tm 结果按本节点 DisplayType/Opacity 叠加回父目标
+bool tTVPGPULayerCompositor::RenderTreeTransition(tTJSNI_BaseLayer* node, int ox, int oy,
+                                                  int bw, int bh, const tTVPRect& clip,
+                                                  const Ctx& ctx)
+{
+    if (!node || !node->DivisibleTransHandler || !node->TransSrc || bw <= 0 || bh <= 0 ||
+        !backend_)
+        return GpuFail(__LINE__);
+    const auto* gpuProv = dynamic_cast<const iTVPGpuTransProvider*>(node->DivisibleTransHandler);
+    tTVPGpuTransDesc td;
+    if (!gpuProv || !gpuProv->GetGpuTransDesc(&td) ||
+        (td.Kind != gttCrossFade && td.Kind != gttScroll && td.Kind != gttUniversal))
+        return GpuFail(__LINE__);
+
+    GroupTarget* t1 = AcquireGroupTarget(bw, bh);
+    GroupTarget* t2 = AcquireGroupTarget(bw, bh);
+    GroupTarget* tm = AcquireGroupTarget(bw, bh);
+    if (!t1 || !t2 || !tm)
+        return GpuFail(__LINE__);
+
+    const tTVPRect subClip(0, 0, bw, bh);
+    Ctx c1;
+    c1.target = t1->handle;
+    c1.ox = 0;
+    c1.oy = 0;
+    c1.targetW = bw;
+    c1.targetH = bh;
+    c1.premul = false;
+    c1.insideAlphaGroup = false;
+    c1.depth = ctx.depth + 1;
+
+    backend_->SetTarget(t1->handle);
+    backend_->ClearTarget(true);
+    skipTransNode_ = node; // 渲染自身子树时不再把本节点当转场入口
+    const bool ok1 = RenderNode(node, -node->Rect.left, -node->Rect.top, subClip, c1, false);
+    skipTransNode_ = nullptr;
+    if (!ok1)
+        return GpuFail(__LINE__);
+
+    Ctx c2 = c1;
+    c2.target = t2->handle;
+    backend_->SetTarget(t2->handle);
+    backend_->ClearTarget(true);
+    // 源层（被换下的子树）按"整树根"渲染：跳过其自身 Visible/Opacity==0 检查
+    const bool ok2 = RenderNode(node->TransSrc, -node->TransSrc->Rect.left,
+                                -node->TransSrc->Rect.top, subClip, c2, true);
+    if (!ok2)
+        return GpuFail(__LINE__);
+
+    void* g1 = backend_->GetTargetTexture(t1->handle);
+    void* g2 = backend_->GetTargetTexture(t2->handle);
+    if (!g1 || !g2)
+        return GpuFail(__LINE__);
+
+    backend_->SetTarget(tm->handle);
+    backend_->ClearTarget(true);
+    bool mixed = false;
+    if (td.Kind == gttCrossFade)
+    {
+        const float phase = td.Phase >= td.PhaseMax ? 1.0f : (float)td.Phase / 256.0f;
+        mixed = backend_->DrawCrossFade(g1, g2, 0.0f, 0.0f, (float)bw, (float)bh, 0.0f, 0.0f,
+                                        1.0f, 1.0f, phase);
+    }
+    else if (td.Kind == gttScroll)
+    {
+        mixed = DrawScrollMix(g1, g2, bw, bh, td);
+    }
+    else if (td.Kind == gttUniversal && td.Rule)
+    {
+        void* rgpu = EnsureRuleTexture(td.Rule, bw, bh);
+        if (rgpu)
+            mixed = backend_->DrawUniversal(g1, g2, rgpu, 0.0f, 0.0f, (float)bw, (float)bh,
+                                            0.0f, 0.0f, 1.0f, 1.0f, (float)td.Phase,
+                                            (float)td.Vague);
+    }
+    backend_->SetTarget(ctx.target);
+    if (!mixed)
+        return GpuFail(__LINE__);
+
+    void* resTex = backend_->GetTargetTexture(tm->handle);
+    if (!resTex)
+        return GpuFail(__LINE__);
+    tTVPRect dst(ox, oy, ox + bw, oy + bh);
+    tTVPRect tgt(ctx.ox, ctx.oy, ctx.ox + ctx.targetW, ctx.oy + ctx.targetH);
+    tTVPRect vis = IntersectRect(IntersectRect(clip, dst), tgt);
+    if (IsEmpty(vis))
+        return true;
+
+    int opa = (int)node->Opacity;
+    if (opa < 0)
+        opa = 0;
+    if (opa > 255)
+        opa = 255;
+    const int type = (int)node->DisplayType;
+    int mode = Backend::BM_ALPHA;
+    float drawOpacity = (float)opa / 255.0f;
+    switch (type)
+    {
+        case (int)ltOpaque:
+            if (opa == 255)
+            {
+                mode = ctx.premul ? Backend::BM_PREMUL_OPAQUE : Backend::BM_COPY;
+                drawOpacity = 1.0f;
+            }
+            else
+            {
+                mode = ctx.premul ? Backend::BM_PREMUL_OPAQUE : Backend::BM_CONSTALPHA;
+            }
+            break;
+        case (int)ltAlpha:
+            mode = ctx.premul ? Backend::BM_PREMUL_ALPHA : Backend::BM_ALPHA;
+            break;
+        case (int)ltAddAlpha:
+            mode = Backend::BM_PREMUL_OVER;
+            break;
+        default:
+            if (ctx.premul || ctx.insideAlphaGroup)
+                return GpuFail(__LINE__);
+            if (type == (int)ltAdditive)
+                mode = Backend::BM_ADD_RM;
+            else if (type == (int)ltSubtractive)
+                mode = Backend::BM_SUB;
+            else if (type == (int)ltMultiplicative)
+                mode = Backend::BM_MUL_RM;
+            else
+                return GpuFail(__LINE__);
+            break;
+    }
+    backend_->SetBlend(mode, Clamp01(drawOpacity), nullptr, nullptr);
+    backend_->DrawRect(resTex, (float)(vis.left - ctx.ox), (float)(vis.top - ctx.oy),
+                       (float)vis.get_width(), (float)vis.get_height(),
+                       (float)(vis.left - ox) / (float)bw, (float)(vis.top - oy) / (float)bh,
+                       (float)(vis.right - ox) / (float)bw, (float)(vis.bottom - oy) / (float)bh);
+    prof_.gpuTransLayers++;
+    return true;
+}
+
 bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
                                        int originX,
                                        int originY,
@@ -376,90 +608,7 @@ bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
                         }
                         else if (td.Kind == gttScroll)
                         {
-                            // scroll：与 tTVPScrollDivisibleData::Blend 同一套平移/优先级
-                            // 矩形计算。目标为层大小 (gtw,gth) 的临时目标（清空透明），
-                            // 两图各取交集矩形直接拷贝（两块区域经优先级裁切后不重叠）。
-                            // tTVPScrollTransFrom: 0=Left 1=Top 2=Right 3=Bottom
-                            // tTVPScrollTransStay: 0=NoStay 1=StayDest(src2 优先) 2=StaySrc(src1 优先)
-                            const tjs_int phase = td.Phase;
-                            const tjs_int from = td.From, stay = td.Stay;
-                            tjs_int src1left = 0, src1top = 0, src2left = 0, src2top = 0;
-                            switch (from)
-                            {
-                                case 0:
-                                    if (stay == 0) { src1left = phase; src2left = phase - gtw; }
-                                    else if (stay == 1) { src2left = phase - gtw; }
-                                    else { src1left = phase; }
-                                    break;
-                                case 1:
-                                    if (stay == 0) { src1top = phase; src2top = phase - gth; }
-                                    else if (stay == 1) { src2top = phase - gth; }
-                                    else { src1top = phase; }
-                                    break;
-                                case 2:
-                                    if (stay == 0) { src1left = -phase; src2left = gtw - phase; }
-                                    else if (stay == 1) { src2left = gtw - phase; }
-                                    else { src1left = -phase; }
-                                    break;
-                                default:
-                                    if (stay == 0) { src1top = -phase; src2top = gth - phase; }
-                                    else if (stay == 1) { src2top = gth - phase; }
-                                    else { src1top = -phase; }
-                                    break;
-                            }
-                            tjs_int r1l = src1left, r1t = src1top, r1r = gtw + src1left,
-                                   r1b = gth + src1top;
-                            tjs_int r2l = src2left, r2t = src2top, r2r = gtw + src2left,
-                                   r2b = gth + src2top;
-                            if (stay == 1)
-                            {
-                                if (from == 0 || from == 2)
-                                {
-                                    if (r2r >= r1l && r2r < r1r) r1l = r2r;
-                                    if (r2l >= r1l && r2l < r1r) r1r = r2l;
-                                }
-                                else
-                                {
-                                    if (r2b >= r1t && r2b < r1b) r1t = r2b;
-                                    if (r2t >= r1t && r2t < r1b) r1b = r2t;
-                                }
-                            }
-                            else if (stay == 2)
-                            {
-                                if (from == 0 || from == 2)
-                                {
-                                    if (r1r >= r2l && r1r < r2r) r2l = r1r;
-                                    if (r1l >= r2l && r1l < r2r) r2r = r1l;
-                                }
-                                else
-                                {
-                                    if (r1b >= r2t && r1b < r2b) r2t = r1b;
-                                    if (r1t >= r2t && r1t < r2b) r2b = r1t;
-                                }
-                            }
-                            auto scrollBlit = [&](void* g, tjs_int rl, tjs_int rt, tjs_int rr,
-                                                  tjs_int rb, tjs_int offx,
-                                                  tjs_int offy) -> bool {
-                                const tjs_int il = std::max<tjs_int>(rl, 0);
-                                const tjs_int it = std::max<tjs_int>(rt, 0);
-                                const tjs_int ir = std::min<tjs_int>(rr, gtw);
-                                const tjs_int ib = std::min<tjs_int>(rb, gth);
-                                if (il >= ir || it >= ib)
-                                    return true;
-                                const tjs_int sx = il - offx, sy = it - offy;
-                                const tjs_int sw = ir - il, sh = ib - it;
-                                if (sx < 0 || sy < 0 || sx + sw > gtw || sy + sh > gth)
-                                    return false;
-                                backend_->SetBlend(Backend::BM_COPY, 1.0f, nullptr, nullptr);
-                                backend_->DrawRect(g, (float)il, (float)it, (float)sw,
-                                                   (float)sh, (float)sx / (float)gtw,
-                                                   (float)sy / (float)gth,
-                                                   (float)(sx + sw) / (float)gtw,
-                                                   (float)(sy + sh) / (float)gth);
-                                return true;
-                            };
-                            mixed = scrollBlit(g1, r1l, r1t, r1r, r1b, src1left, src1top) &&
-                                    scrollBlit(g2, r2l, r2t, r2r, r2b, src2left, src2top);
+                            mixed = DrawScrollMix(g1, g2, gtw, gth, td);
                         }
                         else if (td.Kind == gttUniversal && td.Rule)
                         {
@@ -676,11 +825,11 @@ bool tTVPGPULayerCompositor::RenderNode(tTJSNI_BaseLayer* node,
         if (!node->Visible || node->Opacity == 0)
             return true;
     }
-    if (node->InTransition)
+    if (node->InTransition && !node->TransWithChildren)
     {
-        // 仅支持无子层的 divisible 转场（在 DrawImage 内计算转场结果）；
-        // 带子层的树形转场仍交给 CPU 完整路径。
-        if (node->TransWithChildren || !node->DivisibleTransHandler || !node->MainImage)
+        // 无子层的 divisible 转场在 DrawImage 内 GPU 混合（crossfade/scroll/universal）；
+        // 无位图或非 divisible 的仍交给 CPU 完整路径。
+        if (!node->DivisibleTransHandler || !node->MainImage)
             return GpuFail(__LINE__);
     }
 
@@ -692,10 +841,19 @@ bool tTVPGPULayerCompositor::RenderNode(tTJSNI_BaseLayer* node,
         return true;
 
     tTVPRect layerBounds(ox, oy, ox + bw, oy + bh);
-    tTVPRect canvas(0, 0, canvasW_, canvasH_);
+    // 目标画布限制用 ctx 的目标尺寸（主目标=主画布；子树目标=临时目标）；
+    // 之前固定用主画布会把渲染到较小临时目标的子树误裁到主画布范围。
+    const int cw = ctx.targetW > 0 ? ctx.targetW : canvasW_;
+    const int ch = ctx.targetH > 0 ? ctx.targetH : canvasH_;
+    tTVPRect canvas(0, 0, cw, ch);
     tTVPRect clip = IntersectRect(IntersectRect(parentClip, layerBounds), canvas);
     if (IsEmpty(clip))
         return true;
+
+    // 带子层的整树转场（KAG transWithChildren）：GPU 上先把自身/源层两棵子树
+    // 分别渲染到临时目标，再复用 crossfade/scroll/universal 混合后整体叠加。
+    if (node->InTransition && node->TransWithChildren && node != skipTransNode_)
+        return RenderTreeTransition(node, ox, oy, bw, bh, clip, ctx);
 
     const int type = (int)node->DisplayType;
     int opa = (int)node->Opacity;
@@ -934,6 +1092,14 @@ bool tTVPGPULayerCompositor::RenderNode(tTJSNI_BaseLayer* node,
 
 bool tTVPGPULayerCompositor::Render(tTJSNI_BaseLayer* primary, int width, int height)
 {
+    // 标记"GPU 合成中"：让 tjsNativeLayer::BeforeCompletion 跳过 CPU 转场才需要的
+    // 整树 Complete() 快照（TransWithChildren + tutDivisible 的 Src1/Src2Bmp）。
+    struct GpuCompositingScope
+    {
+        bool prev;
+        GpuCompositingScope() : prev(s_gpuLayerCompositing) { s_gpuLayerCompositing = true; }
+        ~GpuCompositingScope() { s_gpuLayerCompositing = prev; }
+    } gpuScope_;
     const uint64_t rStart = NowUs();
     prof_ = RenderProf();
     rendered_ = false;

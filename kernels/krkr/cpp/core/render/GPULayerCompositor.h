@@ -7,6 +7,7 @@ class tTJSNI_BaseLayer;
 class iTVPTexture2D;
 class iTVPScanLineProvider;
 struct tTVPRect;
+struct tTVPGpuTransDesc;
 namespace krkrsdl3
 {
 class iTVPRenderBackend;
@@ -102,6 +103,11 @@ private:
     void DrawSolidRect(const tTVPRect& rect, uint32_t colorBytes, const Ctx& ctx, int mode);
     GroupTarget* AcquireGroupTarget(int w, int h);
     void* EnsureRuleTexture(iTVPScanLineProvider* rule, int w, int h);
+    // scroll 转场的两块平移矩形绘制（当前 target 已设好并清空）
+    bool DrawScrollMix(void* g1, void* g2, int gtw, int gth, const tTVPGpuTransDesc& td);
+    // TransWithChildren 整树转场：两棵子树分别渲染到临时目标后 GPU 混合再叠加
+    bool RenderTreeTransition(tTJSNI_BaseLayer* node, int ox, int oy, int bw, int bh,
+                              const tTVPRect& clip, const Ctx& ctx);
 
     void DestroyResources();
     void TrimSourceCache();
@@ -115,6 +121,8 @@ private:
     std::vector<GroupTarget*> groups_;
     std::vector<TransTex> transTextures_;
     std::vector<RuleTex> ruleTextures_;
+    // RenderTreeTransition 渲染自身子树时临时跳过本节点的转场判断，避免递归
+    tTJSNI_BaseLayer* skipTransNode_ = nullptr;
     // CPU 侧转场临时位图（仅用于叶子层 DivisibleTransition 计算，随后上传 GPU 纹理）
     class tTVPBaseTexture* transScratch_ = nullptr;
     uint64_t frameId_ = 0;

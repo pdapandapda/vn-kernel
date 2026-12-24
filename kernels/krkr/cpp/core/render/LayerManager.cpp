@@ -1223,8 +1223,11 @@ bool tTVPLayerManager::UpdateToDrawDeviceGPU(tTVPGPULayerCompositor* comp,
         {
             // 无子层的 divisible 转场由 GPU 合成器在 DrawImage 内逐层计算后合成，
             // 不需要整帧回退 CPU；带子层/其他类型转场仍回退 CPU 完整路径。
-            const bool gpuSupported = !l->TransWithChildren && l->DivisibleTransHandler &&
-                                      l->MainImage;
+            // 叶子：DrawImage 内 GPU 混合（crossfade/scroll/universal）
+            // 带子层（TransWithChildren）：GPU 渲染两棵子树到临时目标后混合
+            const bool gpuSupported =
+                l->DivisibleTransHandler &&
+                (l->TransWithChildren ? (l->TransSrc != nullptr) : (l->MainImage != nullptr));
             if (!gpuSupported)
             {
                 hasTransition = true;
