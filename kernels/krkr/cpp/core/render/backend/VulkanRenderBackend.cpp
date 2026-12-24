@@ -163,6 +163,15 @@ struct TransPushConstants
 };
 static_assert(sizeof(TransPushConstants) == 16, "trans push constant layout");
 
+// universal 转场（rule 图 + vague）push constant：与 vk2d_trans_univ.frag 一致
+struct UnivTransPushConstants
+{
+    float phase = 0.0f; // 0..255+vague
+    float vague = 0.0f; // 羽化半径
+    float pad[2] = {0.0f, 0.0f};
+};
+static_assert(sizeof(UnivTransPushConstants) == 16, "univ trans push constant layout");
+
 bool CheckVkResult(VkResult result, const char* what)
 {
     if (result != VK_SUCCESS)
@@ -341,6 +350,19 @@ public:
                        float u1,
                        float v1,
                        float phase01) override;
+    bool DrawUniversal(void* tex1,
+                       void* tex2,
+                       void* ruleTex,
+                       float x,
+                       float y,
+                       float w,
+                       float h,
+                       float u0,
+                       float v0,
+                       float u1,
+                       float v1,
+                       float phase,
+                       float vague) override;
 
     bool GetVulkanInterop(TVPVulkanInterop* out) override;
     bool GetTargetVulkanInfo(void* target, TVPTargetVulkanInfo* out) override;
@@ -418,6 +440,7 @@ private:
     // Layer 合成（惰性初始化）
     bool EnsureLayerPipelines();
     bool EnsureTransPipeline();               // crossfade 转场管线（双纹理混合）
+    bool EnsureUnivPipeline();                // universal 转场管线（双纹理 + rule 图）
     VkDescriptorSet EnsureAltSet(Texture* tex); // 纹理作为转场第二源时的 set1（惰性）
 
     Target* FindTarget(void* handle) const;
@@ -506,6 +529,9 @@ private:
     VkPipelineLayout transPipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline transPipeline_ = VK_NULL_HANDLE;
     bool transReady_ = false;
+    VkPipelineLayout univPipelineLayout_ = VK_NULL_HANDLE;
+    VkPipeline univPipeline_ = VK_NULL_HANDLE;
+    bool univReady_ = false;
     VkPipeline layerPipelines_[10] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE,
                                       VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE,
                                       VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE,
@@ -3043,6 +3069,141 @@ VkDescriptorSet VulkanRenderBackend::EnsureAltSet(Texture* tex)
 }
 
 //---------------------------------------------------------------------------
+// universal 转场管线：set0=src1, set1=src2, set2=rule 图，phase/vague 羽化
+//---------------------------------------------------------------------------
+bool VulkanRenderBackend::EnsureUnivPipeline()
+{
+    if (univReady_)
+        return true;
+    if (!initialized_ || device_ == VK_NULL_HANDLE || !meshReady_)
+        return false;
+
+    VkPushConstantRange pushRange{};
+    pushRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    pushRange.offset = 0;
+    pushRange.size = sizeof(UnivTransPushConstants);
+
+    VkDescriptorSetLayout layouts[3] = {textureSetLayout_, maskSetLayout_, maskSetLayout_};
+    VkPipelineLayoutCreateInfo plInfo{};
+    plInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    plInfo.setLayoutCount = 3;
+    plInfo.pSetLayouts = layouts;
+    plInfo.pushConstantRangeCount = 1;
+    plInfo.pPushConstantRanges = &pushRange;
+    if (!CheckVkResult(vkCreatePipelineLayout(device_, &plInfo, nullptr, &univPipelineLayout_),
+                       "CreateUnivPipelineLayout"))
+        return false;
+
+    VkShaderModule vertModule = VK_NULL_HANDLE, fragModule = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo vsInfo{};
+    vsInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    vsInfo.codeSize = sizeof(kVulkan2DVertSpv);
+    vsInfo.pCode = kVulkan2DVertSpv;
+    VkShaderModuleCreateInfo fsInfo{};
+    fsInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    fsInfo.codeSize = sizeof(kVulkan2DTransUnivFragSpv);
+    fsInfo.pCode = kVulkan2DTransUnivFragSpv;
+    if (!CheckVkResult(vkCreateShaderModule(device_, &vsInfo, nullptr, &vertModule), "CreateVertexShader") ||
+        !CheckVkResult(vkCreateShaderModule(device_, &fsInfo, nullptr, &fragModule), "CreateFragmentShader"))
+        return false;
+
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vertModule;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = fragModule;
+    stages[1].pName = "main";
+
+    VkVertexInputBindingDescription binding{};
+    binding.binding = 0;
+    binding.stride = 4 * sizeof(float);
+    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    VkVertexInputAttributeDescription attribs[2]{};
+    attribs[0].location = 0;
+    attribs[0].binding = 0;
+    attribs[0].format = VK_FORMAT_R32G32_SFLOAT;
+    attribs[0].offset = 0;
+    attribs[1].location = 1;
+    attribs[1].binding = 0;
+    attribs[1].format = VK_FORMAT_R32G32_SFLOAT;
+    attribs[1].offset = 2 * sizeof(float);
+
+    VkPipelineVertexInputStateCreateInfo vertexInput{};
+    vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vertexInput.vertexBindingDescriptionCount = 1;
+    vertexInput.pVertexBindingDescriptions = &binding;
+    vertexInput.vertexAttributeDescriptionCount = 2;
+    vertexInput.pVertexAttributeDescriptions = attribs;
+
+    VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
+    inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+    VkPipelineViewportStateCreateInfo viewportState{};
+    viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    viewportState.viewportCount = 1;
+    viewportState.scissorCount = 1;
+
+    VkPipelineRasterizationStateCreateInfo rasterizer{};
+    rasterizer.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
+    rasterizer.cullMode = VK_CULL_MODE_NONE;
+    rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rasterizer.lineWidth = 1.0f;
+
+    VkPipelineMultisampleStateCreateInfo multisample{};
+    multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    VkPipelineDepthStencilStateCreateInfo depthStencil{};
+    depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    depthStencil.depthTestEnable = VK_FALSE;
+    depthStencil.depthWriteEnable = VK_FALSE;
+
+    VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamicState{};
+    dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamicState.dynamicStateCount = 2;
+    dynamicState.pDynamicStates = dynamicStates;
+
+    VkPipelineColorBlendAttachmentState blendAttachment{};
+    blendAttachment.blendEnable = VK_FALSE;
+    blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                     VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo colorBlend{};
+    colorBlend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    colorBlend.attachmentCount = 1;
+    colorBlend.pAttachments = &blendAttachment;
+
+    VkGraphicsPipelineCreateInfo pipelineInfo{};
+    pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    pipelineInfo.stageCount = 2;
+    pipelineInfo.pStages = stages;
+    pipelineInfo.pVertexInputState = &vertexInput;
+    pipelineInfo.pInputAssemblyState = &inputAssembly;
+    pipelineInfo.pViewportState = &viewportState;
+    pipelineInfo.pRasterizationState = &rasterizer;
+    pipelineInfo.pMultisampleState = &multisample;
+    pipelineInfo.pDepthStencilState = &depthStencil;
+    pipelineInfo.pColorBlendState = &colorBlend;
+    pipelineInfo.pDynamicState = &dynamicState;
+    pipelineInfo.layout = univPipelineLayout_;
+    pipelineInfo.renderPass = meshClearPass_;
+    pipelineInfo.subpass = 0;
+    const VkResult result = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr,
+                                                      &univPipeline_);
+    vkDestroyShaderModule(device_, vertModule, nullptr);
+    vkDestroyShaderModule(device_, fragModule, nullptr);
+    if (!CheckVkResult(result, "CreateUnivPipeline"))
+        return false;
+    univReady_ = true;
+    return true;
+}
+
+//---------------------------------------------------------------------------
 // 目标（离屏）
 //---------------------------------------------------------------------------
 bool VulkanRenderBackend::GetVulkanInterop(TVPVulkanInterop* out)
@@ -4392,6 +4553,97 @@ bool VulkanRenderBackend::DrawCrossFade(void* tex1Handle,
 }
 
 //---------------------------------------------------------------------------
+// GPU universal 转场：rule 图 + phase/vague 羽化（vk2d_trans_univ.frag）
+//---------------------------------------------------------------------------
+bool VulkanRenderBackend::DrawUniversal(void* tex1Handle,
+                                        void* tex2Handle,
+                                        void* ruleHandle,
+                                        float x,
+                                        float y,
+                                        float w,
+                                        float h,
+                                        float u0,
+                                        float v0,
+                                        float u1,
+                                        float v1,
+                                        float phase,
+                                        float vague)
+{
+    auto _t = VkProf::Time(VkProf::Get().drawMs);
+    if (!currentTarget_ || !tex1Handle || !tex2Handle || !ruleHandle)
+        return false;
+    Texture* t1 = FindTexture(tex1Handle);
+    Texture* t2 = FindTexture(tex2Handle);
+    Texture* rule = FindTexture(ruleHandle);
+    if (!t1 || !t2 || !rule || t1->set == VK_NULL_HANDLE)
+        return false;
+    if (!EnsureMeshResources() || !EnsureUnivPipeline())
+        return false;
+    VkDescriptorSet set2 = EnsureAltSet(t2);
+    VkDescriptorSet setRule = EnsureAltSet(rule);
+    if (set2 == VK_NULL_HANDLE || setRule == VK_NULL_HANDLE)
+        return false;
+
+    if (IsImageWritten(t1->image) || IsImageWritten(t2->image) || IsImageWritten(rule->image))
+        FlushMeshCommands();
+    if (!IsImageSampled(t1->image))
+        sampledImages_.push_back(t1->image);
+    if (!IsImageSampled(t2->image))
+        sampledImages_.push_back(t2->image);
+    if (!IsImageSampled(rule->image))
+        sampledImages_.push_back(rule->image);
+
+    size_t vertexBytes = 16 * sizeof(float);
+    size_t indexBytes = 6 * sizeof(uint16_t);
+    if (!EnsureVertexBuffers(meshVertexCursor_ + vertexBytes, meshIndexCursor_ + indexBytes))
+        return false;
+    if (!passActive_)
+    {
+        if (!BeginPass(currentTarget_, passClear_))
+            return false;
+    }
+
+    const float tw = (float)currentTarget_->width, th = (float)currentTarget_->height;
+    const float lndc = x / tw * 2.0f - 1.0f;
+    const float tndc = y / th * 2.0f - 1.0f;
+    const float rndc = (x + w) / tw * 2.0f - 1.0f;
+    const float bndc = (y + h) / th * 2.0f - 1.0f;
+    float vertices[16] = {
+        lndc, tndc, u0, v0, //
+        rndc, tndc, u1, v0, //
+        rndc, bndc, u1, v1, //
+        lndc, bndc, u0, v1, //
+    };
+    uint16_t indices[6] = {0, 1, 2, 2, 3, 0};
+
+    std::memcpy(meshVertexMapped_ + meshVertexCursor_, vertices, vertexBytes);
+    uint32_t vBase = (uint32_t)(meshVertexCursor_ / 16);
+    uint16_t* idxDst = (uint16_t*)(meshIndexMapped_ + meshIndexCursor_);
+    for (int k = 0; k < 6; ++k)
+        idxDst[k] = (uint16_t)(indices[k] + vBase);
+    uint32_t iBase = (uint32_t)(meshIndexCursor_ / sizeof(uint16_t));
+    meshVertexCursor_ += vertexBytes;
+    meshIndexCursor_ += indexBytes;
+
+    vkCmdBindPipeline(meshCommandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, univPipeline_);
+    VkDeviceSize bindOffset = 0;
+    vkCmdBindVertexBuffers(meshCommandBuffer_, 0, 1, &meshVertexBuffer_, &bindOffset);
+    vkCmdBindIndexBuffer(meshCommandBuffer_, meshIndexBuffer_, 0, VK_INDEX_TYPE_UINT16);
+    VkDescriptorSet sets[3] = {t1->set, set2, setRule};
+    vkCmdBindDescriptorSets(meshCommandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, univPipelineLayout_, 0, 3,
+                            sets, 0, nullptr);
+    UnivTransPushConstants pc{};
+    pc.phase = phase;
+    pc.vague = vague;
+    vkCmdPushConstants(meshCommandBuffer_, univPipelineLayout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(pc), &pc);
+    vkCmdDrawIndexed(meshCommandBuffer_, 6, 1, iBase, 0, 0);
+    ++VkProf::Get().drawCalls;
+    ++VkProf::Get().quadCount;
+    return true;
+}
+
+//---------------------------------------------------------------------------
 // 回读
 //---------------------------------------------------------------------------
 uint8_t* VulkanRenderBackend::LockTarget(void* handle, int& pitch)
@@ -4809,6 +5061,13 @@ void VulkanRenderBackend::Shutdown()
             vkDestroyPipelineLayout(device_, transPipelineLayout_, nullptr);
         transPipelineLayout_ = VK_NULL_HANDLE;
         transReady_ = false;
+        if (univPipeline_)
+            vkDestroyPipeline(device_, univPipeline_, nullptr);
+        univPipeline_ = VK_NULL_HANDLE;
+        if (univPipelineLayout_)
+            vkDestroyPipelineLayout(device_, univPipelineLayout_, nullptr);
+        univPipelineLayout_ = VK_NULL_HANDLE;
+        univReady_ = false;
         layerReady_ = false;
         if (meshLoadPass_)
             vkDestroyRenderPass(device_, meshLoadPass_, nullptr);

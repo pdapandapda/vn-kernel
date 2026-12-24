@@ -316,6 +316,27 @@ public:
         return false;
     }
 
+    // GPU 转场（universal）：按 rule 图 + phase/vague 羽化在两张纹理间混合到当前
+    // 目标矩形。仅 Vulkan 覆盖；默认返回 false 由调用方回退 CPU。
+    virtual bool DrawUniversal(void* tex1,
+                               void* tex2,
+                               void* ruleTex,
+                               float x,
+                               float y,
+                               float w,
+                               float h,
+                               float u0,
+                               float v0,
+                               float u1,
+                               float v1,
+                               float phase,
+                               float vague)
+    {
+        (void)tex1; (void)tex2; (void)ruleTex; (void)x; (void)y; (void)w; (void)h;
+        (void)u0; (void)v0; (void)u1; (void)v1; (void)phase; (void)vague;
+        return false;
+    }
+
     // 批绘制（现代原语）：同一 texture、当前 SetBlend 状态下，一次提交 count 个
     // 四边形。vertices 为 count*4 个交错 (x,y,u,v)（NDC + UV），indices 为空时
     // 用默认 (0,1,2,2,3,0) 逐 quad 展开。语义 = 同一批 texture/blend 的多个

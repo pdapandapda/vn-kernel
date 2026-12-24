@@ -5,6 +5,7 @@
 
 class tTJSNI_BaseLayer;
 class iTVPTexture2D;
+class iTVPScanLineProvider;
 struct tTVPRect;
 namespace krkrsdl3
 {
@@ -72,6 +73,17 @@ private:
         void* gpu = nullptr;
         int width = 0, height = 0;
     };
+    // universal 转场 rule 图（8bpp 灰度）→ RGBA GPU 纹理缓存：
+    // 同一 handler 转场期间 rule 不变，按 (provider 指针, 尺寸) 复用；
+    // 隔帧超过几帧未用就当作可能地址重用，重新上传内容。
+    struct RuleTex
+    {
+        iTVPScanLineProvider* src = nullptr;
+        int width = 0;
+        int height = 0;
+        void* gpu = nullptr;
+        uint64_t lastFrame = 0;
+    };
 
     bool RenderNode(tTJSNI_BaseLayer* node,
                     int parentOriginX,
@@ -89,6 +101,7 @@ private:
                    float opacity);
     void DrawSolidRect(const tTVPRect& rect, uint32_t colorBytes, const Ctx& ctx, int mode);
     GroupTarget* AcquireGroupTarget(int w, int h);
+    void* EnsureRuleTexture(iTVPScanLineProvider* rule, int w, int h);
 
     void DestroyResources();
     void TrimSourceCache();
@@ -101,6 +114,7 @@ private:
     std::vector<SourceTex> sources_;
     std::vector<GroupTarget*> groups_;
     std::vector<TransTex> transTextures_;
+    std::vector<RuleTex> ruleTextures_;
     // CPU 侧转场临时位图（仅用于叶子层 DivisibleTransition 计算，随后上传 GPU 纹理）
     class tTVPBaseTexture* transScratch_ = nullptr;
     uint64_t frameId_ = 0;

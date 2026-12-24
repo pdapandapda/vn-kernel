@@ -111,6 +111,13 @@ void tTVPGPULayerCompositor::DestroyResources()
         t.gpu = nullptr;
     }
     transTextures_.clear();
+    for (auto& r : ruleTextures_)
+    {
+        if (r.gpu)
+            backend_->DestroyTexture(r.gpu);
+        r.gpu = nullptr;
+    }
+    ruleTextures_.clear();
     if (transScratch_)
     {
         delete transScratch_;
@@ -233,6 +240,70 @@ void* tTVPGPULayerCompositor::EnsureSourceTexture(iTVPTexture2D* cpuTex)
     return e->gpu;
 }
 
+void* tTVPGPULayerCompositor::EnsureRuleTexture(iTVPScanLineProvider* rule, int w, int h)
+{
+    if (!rule || !backend_ || w <= 0 || h <= 0)
+        return nullptr;
+    for (auto& r : ruleTextures_)
+    {
+        if (r.src == rule && r.width == w && r.height == h && r.gpu &&
+            frameId_ - r.lastFrame <= 4)
+        {
+            r.lastFrame = frameId_;
+            return r.gpu;
+        }
+    }
+    tjs_int rbpp = 0, rpitch = 0;
+    if (TJS_FAILED(rule->GetPixelFormat(&rbpp)) || rbpp != 8 ||
+        TJS_FAILED(rule->GetPitchBytes(&rpitch)) || rpitch < w)
+        return nullptr;
+
+    void* gpu = nullptr;
+    for (auto& r : ruleTextures_)
+    {
+        if (r.width == w && r.height == h && r.gpu)
+        {
+            gpu = r.gpu;
+            break;
+        }
+    }
+    const bool created = (gpu == nullptr);
+    if (created)
+        gpu = backend_->CreateTexture(w, h);
+    if (!gpu)
+        return nullptr;
+
+    std::vector<uint8_t> rgba((size_t)w * (size_t)h * 4);
+    for (int y = 0; y < h; ++y)
+    {
+        const void* line = nullptr;
+        if (TJS_FAILED(rule->GetScanLine(y, &line)) || !line)
+        {
+            if (created)
+                backend_->DestroyTexture(gpu);
+            return nullptr;
+        }
+        const uint8_t* src8 = (const uint8_t*)line;
+        uint8_t* dst = rgba.data() + (size_t)y * (size_t)w * 4;
+        for (int x = 0; x < w; ++x)
+        {
+            dst[x * 4 + 0] = src8[x]; // R = rule 值（shader 读 .r * 255）
+            dst[x * 4 + 1] = src8[x];
+            dst[x * 4 + 2] = src8[x];
+            dst[x * 4 + 3] = 255;
+        }
+    }
+    backend_->UpdateTexture(gpu, rgba.data(), w, h, w * 4);
+    RuleTex rt;
+    rt.src = rule;
+    rt.width = w;
+    rt.height = h;
+    rt.gpu = gpu;
+    rt.lastFrame = frameId_;
+    ruleTextures_.push_back(rt);
+    return gpu;
+}
+
 bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
                                        int originX,
                                        int originY,
@@ -276,7 +347,7 @@ bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
                 dynamic_cast<const iTVPGpuTransProvider*>(node->DivisibleTransHandler);
             tTVPGpuTransDesc td;
             if (gpuProv && gpuProv->GetGpuTransDesc(&td) &&
-                (td.Kind == gttCrossFade || td.Kind == gttScroll))
+                (td.Kind == gttCrossFade || td.Kind == gttScroll || td.Kind == gttUniversal))
             {
                 iTVPTexture2D* t1 = bmp->GetTexture();
                 iTVPTexture2D* t2 = node->TransSrc->MainImage->GetTexture();
@@ -303,7 +374,7 @@ bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
                                                             (float)gth, 0.0f, 0.0f, 1.0f, 1.0f,
                                                             phase);
                         }
-                        else
+                        else if (td.Kind == gttScroll)
                         {
                             // scroll：与 tTVPScrollDivisibleData::Blend 同一套平移/优先级
                             // 矩形计算。目标为层大小 (gtw,gth) 的临时目标（清空透明），
@@ -389,6 +460,16 @@ bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
                             };
                             mixed = scrollBlit(g1, r1l, r1t, r1r, r1b, src1left, src1top) &&
                                     scrollBlit(g2, r2l, r2t, r2r, r2b, src2left, src2top);
+                        }
+                        else if (td.Kind == gttUniversal && td.Rule)
+                        {
+                            // universal：rule 图（8bpp）+ phase/vague 羽化在 GPU 混合，
+                            // 对应 CPU 的 TVPInitUnivTransBlendTable + TVPUnivTransBlend。
+                            void* rgpu = EnsureRuleTexture(td.Rule, gtw, gth);
+                            if (rgpu)
+                                mixed = backend_->DrawUniversal(
+                                    g1, g2, rgpu, 0.0f, 0.0f, (float)gtw, (float)gth,
+                                    0.0f, 0.0f, 1.0f, 1.0f, (float)td.Phase, (float)td.Vague);
                         }
                         backend_->SetTarget(ctx.target);
                         if (mixed)
