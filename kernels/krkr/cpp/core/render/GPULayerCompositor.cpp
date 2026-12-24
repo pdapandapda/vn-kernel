@@ -757,7 +757,8 @@ bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
 void tTVPGPULayerCompositor::DrawSolidRect(const tTVPRect& rectCanvas,
                                            uint32_t colorBytes,
                                            const Ctx& ctx,
-                                           int mode)
+                                           int mode,
+                                           float opacity)
 {
     tTVPRect tgt(ctx.ox, ctx.oy, ctx.ox + ctx.targetW, ctx.oy + ctx.targetH);
     tTVPRect canvas(0, 0, canvasW_, canvasH_);
@@ -770,7 +771,7 @@ void tTVPGPULayerCompositor::DrawSolidRect(const tTVPRect& rectCanvas,
                           (float)((colorBytes >> 24) & 0xff) / 255.0f};
     {
         const uint64_t dt0 = NowUs();
-        backend_->SetBlend(mode, 1.0f, col, nullptr);
+        backend_->SetBlend(mode, Clamp01(opacity), col, nullptr);
         backend_->DrawRect(dummyTex_, (float)(r.left - ctx.ox), (float)(r.top - ctx.oy),
                            (float)r.get_width(), (float)r.get_height());
         prof_.drawMs += (double)(NowUs() - dt0) / 1000.0;
@@ -946,15 +947,65 @@ bool tTVPGPULayerCompositor::RenderNode(tTJSNI_BaseLayer* node,
                 }
                 return true;
             }
-            // 半透明 ltOpaque：仅支持无子节点的叶子层
-            if (hasSeenChild)
-                return GpuFail(__LINE__);
-            if (!node->MainImage)
-                return GpuFail(__LINE__);
+            // 半透明 ltOpaque：
+            //   - 无位图纯色（无子层）：纯色 + opacity 直接画（原来 GpuFail）
+            //   - 有位图（可带子层）：与 ltAlpha 组同一路径——先画到预乘组目标，
+            //     再整组按 opa/255 预乘合成回父目标（原来带子层直接 GpuFail）
+            if (!node->MainImage && !hasSeenChild)
             {
-                const int mode = ctx.premul ? Backend::BM_PREMUL_OPAQUE : Backend::BM_CONSTALPHA;
-                return DrawImage(node, ox, oy, clip, ctx, mode, (float)opa / 255.0f);
+                DrawSolidRect(clip, node->NeutralColor, ctx,
+                              ctx.premul ? Backend::BM_PREMUL_ALPHA : Backend::BM_ALPHA,
+                              (float)opa / 255.0f);
+                return true;
             }
+            if (node->MainImage)
+            {
+                if (ctx.depth >= 16)
+                    return GpuFail(__LINE__);
+                const int gw = clip.get_width();
+                const int gh = clip.get_height();
+                GroupTarget* gt = AcquireGroupTarget(gw, gh);
+                if (!gt)
+                    return GpuFail(__LINE__);
+                backend_->SetTarget(gt->handle);
+                backend_->ClearTarget(true);
+                Ctx gctx;
+                gctx.target = gt->handle;
+                gctx.ox = clip.left;
+                gctx.oy = clip.top;
+                gctx.targetW = gt->width;
+                gctx.targetH = gt->height;
+                gctx.premul = true;
+                gctx.insideAlphaGroup = true;
+                gctx.depth = ctx.depth + 1;
+                if (!DrawImage(node, ox, oy, clip, gctx, Backend::BM_PREMUL_OPAQUE, 1.0f))
+                    return false;
+                for (tjs_int i = 0; i < childCount; ++i)
+                {
+                    tTJSNI_BaseLayer* child = node->Children[i];
+                    if (!child)
+                        continue;
+                    if (!RenderNode(child, ox, oy, clip, gctx, false))
+                        return false;
+                }
+                void* groupTex = backend_->GetTargetTexture(gt->handle);
+                if (!groupTex)
+                    return GpuFail(__LINE__);
+                {
+                    const uint64_t dt0 = NowUs();
+                    backend_->SetTarget(ctx.target);
+                    backend_->SetBlend(Backend::BM_PREMUL_OVER, (float)opa / 255.0f, nullptr,
+                                       nullptr);
+                    backend_->DrawRect(groupTex, (float)(clip.left - ctx.ox),
+                                       (float)(clip.top - ctx.oy), (float)gw, (float)gh, 0.0f,
+                                       0.0f, (float)gw / (float)gt->width,
+                                       (float)gh / (float)gt->height);
+                    prof_.drawMs += (double)(NowUs() - dt0) / 1000.0;
+                }
+                return true;
+            }
+            // 无位图但带子层的半透明 ltOpaque 仍回退（少见）
+            return GpuFail(__LINE__);
         }
         case (int)ltAlpha: {
             if (hasSeenChild)
@@ -981,7 +1032,7 @@ bool tTVPGPULayerCompositor::RenderNode(tTJSNI_BaseLayer* node,
                     return true;
                 }
                 // 组透明度 <255：渲染到预乘 alpha 临时目标，再按组透明度合成回父目标
-                if (ctx.depth >= 8)
+                if (ctx.depth >= 16)
                     return GpuFail(__LINE__);
                 const int gw = clip.get_width();
                 const int gh = clip.get_height();
@@ -1063,12 +1114,10 @@ bool tTVPGPULayerCompositor::RenderNode(tTJSNI_BaseLayer* node,
             return true;
         }
         default: {
-            // 其他混合类型：只支持直接画到最终目标（不在 alpha 组/预乘组内）的叶子层
-            if (hasSeenChild)
-                return GpuFail(__LINE__);
-            if (ctx.premul || ctx.insideAlphaGroup)
-                return GpuFail(__LINE__);
-            if (!node->MainImage)
+            // 加法/减法/乘法等混合类型：叶子直接画到目标；带子层（或位于 alpha
+            // 组内）时先把整棵子树渲染到独立临时目标，再整体按该混合模式画回
+            // 父目标（原来这两种情况直接 GpuFail 整帧回退 CPU）。
+            if (!node->MainImage && !hasSeenChild)
                 return true;
             int mode = -1;
             switch (type)
@@ -1085,7 +1134,57 @@ bool tTVPGPULayerCompositor::RenderNode(tTJSNI_BaseLayer* node,
                 default:
                     return GpuFail(__LINE__);
             }
-            return DrawImage(node, ox, oy, clip, ctx, mode, (float)opa / 255.0f);
+            if (!hasSeenChild)
+            {
+                if (!node->MainImage)
+                    return true;
+                return DrawImage(node, ox, oy, clip, ctx, mode, (float)opa / 255.0f);
+            }
+            if (ctx.depth >= 16)
+                return GpuFail(__LINE__);
+            const int gw = clip.get_width();
+            const int gh = clip.get_height();
+            GroupTarget* gt = AcquireGroupTarget(gw, gh);
+            if (!gt)
+                return GpuFail(__LINE__);
+            backend_->SetTarget(gt->handle);
+            backend_->ClearTarget(true);
+            Ctx gctx;
+            gctx.target = gt->handle;
+            gctx.ox = clip.left;
+            gctx.oy = clip.top;
+            gctx.targetW = gt->width;
+            gctx.targetH = gt->height;
+            gctx.premul = false;
+            gctx.insideAlphaGroup = false;
+            gctx.depth = ctx.depth + 1;
+            if (node->MainImage)
+            {
+                if (!DrawImage(node, ox, oy, clip, gctx, mode, 1.0f))
+                    return false;
+            }
+            for (tjs_int i = 0; i < childCount; ++i)
+            {
+                tTJSNI_BaseLayer* child = node->Children[i];
+                if (!child)
+                    continue;
+                if (!RenderNode(child, ox, oy, clip, gctx, false))
+                    return false;
+            }
+            void* groupTex = backend_->GetTargetTexture(gt->handle);
+            if (!groupTex)
+                return GpuFail(__LINE__);
+            {
+                const uint64_t dt0 = NowUs();
+                backend_->SetTarget(ctx.target);
+                backend_->SetBlend(mode, Clamp01((float)opa / 255.0f), nullptr, nullptr);
+                backend_->DrawRect(groupTex, (float)(clip.left - ctx.ox),
+                                   (float)(clip.top - ctx.oy), (float)gw, (float)gh, 0.0f, 0.0f,
+                                   (float)gw / (float)gt->width,
+                                   (float)gh / (float)gt->height);
+                prof_.drawMs += (double)(NowUs() - dt0) / 1000.0;
+            }
+            return true;
         }
     }
 }

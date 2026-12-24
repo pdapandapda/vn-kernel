@@ -100,7 +100,8 @@ private:
                    const Ctx& ctx,
                    int blendMode,
                    float opacity);
-    void DrawSolidRect(const tTVPRect& rect, uint32_t colorBytes, const Ctx& ctx, int mode);
+    void DrawSolidRect(const tTVPRect& rect, uint32_t colorBytes, const Ctx& ctx, int mode,
+                       float opacity = 1.0f);
     GroupTarget* AcquireGroupTarget(int w, int h);
     void* EnsureRuleTexture(iTVPScanLineProvider* rule, int w, int h);
     // scroll 转场的两块平移矩形绘制（当前 target 已设好并清空）
