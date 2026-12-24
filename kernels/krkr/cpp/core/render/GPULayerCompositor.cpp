@@ -182,7 +182,11 @@ void* tTVPGPULayerCompositor::EnsureSourceTexture(iTVPTexture2D* cpuTex)
 {
     if (!cpuTex || !backend_)
         { g_gpuLayerFailLine.store(__LINE__, std::memory_order_relaxed); return nullptr; }
-    if (cpuTex->GetFormat() != TVPTextureFormat::RGBA)
+    const TVPTextureFormat::e texFmt = cpuTex->GetFormat();
+    const bool fmtOk =
+        texFmt == TVPTextureFormat::RGBA || texFmt == TVPTextureFormat::RGB ||
+        texFmt == TVPTextureFormat::Gray;
+    if (!fmtOk)
         { g_gpuLayerFailLine.store(__LINE__, std::memory_order_relaxed); return nullptr; }
     const int w = (int)cpuTex->GetWidth();
     const int h = (int)cpuTex->GetHeight();
@@ -233,11 +237,50 @@ void* tTVPGPULayerCompositor::EnsureSourceTexture(iTVPTexture2D* cpuTex)
     if (e->instanceId != inst || e->version != ver || ver == 0)
     {
         const uint64_t ut0 = NowUs();
-        const void* pixels = cpuTex->GetScanLineForRead(0);
-        const int pitch = cpuTex->GetPitch();
-        if (!pixels || pitch <= 0)
-            { g_gpuLayerFailLine.store(__LINE__, std::memory_order_relaxed); return nullptr; }
-        backend_->UpdateTexture(e->gpu, (const uint8_t*)pixels, w, h, pitch);
+        if (texFmt == TVPTextureFormat::RGBA)
+        {
+            const void* pixels = cpuTex->GetScanLineForRead(0);
+            const int pitch = cpuTex->GetPitch();
+            if (!pixels || pitch <= 0)
+                { g_gpuLayerFailLine.store(__LINE__, std::memory_order_relaxed); return nullptr; }
+            backend_->UpdateTexture(e->gpu, (const uint8_t*)pixels, w, h, pitch);
+        }
+        else
+        {
+            // Gray / RGB 源：一次性展开成 RGBA8 上传（结果进同一 GPU 纹理缓存，
+            // 只在内容版本变化时做；不再整帧回退 CPU 合成）
+            const int sb = (texFmt == TVPTextureFormat::RGB) ? 3 : 1;
+            std::vector<uint8_t> rgba((size_t)w * (size_t)h * 4);
+            for (int y = 0; y < h; ++y)
+            {
+                const uint8_t* line = (const uint8_t*)cpuTex->GetScanLineForRead((tjs_uint)y);
+                if (!line)
+                    { g_gpuLayerFailLine.store(__LINE__, std::memory_order_relaxed); return nullptr; }
+                uint8_t* dst = rgba.data() + (size_t)y * (size_t)w * 4;
+                if (sb == 1)
+                {
+                    for (int x = 0; x < w; ++x)
+                    {
+                        const uint8_t g = line[x];
+                        dst[x * 4 + 0] = g;
+                        dst[x * 4 + 1] = g;
+                        dst[x * 4 + 2] = g;
+                        dst[x * 4 + 3] = 255;
+                    }
+                }
+                else
+                {
+                    for (int x = 0; x < w; ++x)
+                    {
+                        dst[x * 4 + 0] = line[x * 3 + 0];
+                        dst[x * 4 + 1] = line[x * 3 + 1];
+                        dst[x * 4 + 2] = line[x * 3 + 2];
+                        dst[x * 4 + 3] = 255;
+                    }
+                }
+            }
+            backend_->UpdateTexture(e->gpu, rgba.data(), w, h, w * 4);
+        }
         prof_.uploadMs += (double)(NowUs() - ut0) / 1000.0;
         prof_.uploads++;
         prof_.uploadBytes += (uint64_t)w * (uint64_t)h * 4ull;
@@ -709,12 +752,14 @@ bool tTVPGPULayerCompositor::DrawImage(tTJSNI_BaseLayer* node,
     if (IsEmpty(vis))
         return true;
 
-    const int sx0 = vis.left - imgX;
-    const int sy0 = vis.top - imgY;
-    const int sx1 = vis.right - imgX;
-    const int sy1 = vis.bottom - imgY;
-    if (sx0 < 0 || sy0 < 0 || sx1 > iw || sy1 > ih)
-        return GpuFail(__LINE__);
+    // 边界夹取：vis 已与 bounds 求交，正常不会越界；极端取整/负尺寸时夹取到
+    // 源范围内，不再为此整帧回退 CPU（原 GpuFail）。
+    const int sx0 = std::max(vis.left - imgX, 0);
+    const int sy0 = std::max(vis.top - imgY, 0);
+    const int sx1 = std::min(vis.right - imgX, iw);
+    const int sy1 = std::min(vis.bottom - imgY, ih);
+    if (sx0 >= sx1 || sy0 >= sy1)
+        return true;
 
     float u0, v0, u1, v1;
     if (useGpuSource)
