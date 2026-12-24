@@ -6,6 +6,7 @@
 namespace artc {
 using VariableBank=std::map<std::string,std::string>;
 std::string SavePath(const std::string& directory,const std::string& file);
+void AppendSaveLog(const std::string& directory,const std::string& message);
 bool ReadSaveFile(const std::string& path,std::vector<uint8_t>& bytes);
 bool WriteSaveFile(const std::string& path,const std::vector<uint8_t>& bytes);
 // ARCV is explicitly a compatibility checkpoint (onLoad reconstructs the

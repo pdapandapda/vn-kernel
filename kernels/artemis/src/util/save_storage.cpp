@@ -1,17 +1,40 @@
 #include "util/save_storage.h"
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <zlib.h>
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <unistd.h>
-#include <cerrno>
 #endif
 namespace artc {
 namespace {constexpr size_t max_bytes=64*1024*1024;}
+void AppendSaveLog(const std::string& directory,const std::string& message) {
+#if defined(__SWITCH__)
+    const bool enabled=true;
+#else
+    static const bool enabled=std::getenv("ARTC_SAVE_LOG")!=nullptr;
+#endif
+    if(!enabled || directory.empty())return;
+    std::fprintf(stderr,"[SAVEDBG] %s\n",message.c_str());
+    std::fflush(stderr);
+    FILE* f=std::fopen((std::filesystem::path(directory)/"artemis_save.log").string().c_str(),"ab");
+    if(!f)return;
+    std::fputs(message.c_str(),f);
+    std::fputc('\n',f);
+    std::fclose(f);
+}
+namespace {
+void LogForPath(const std::string& path,const std::string& message) {
+    if(path.empty())return;
+    AppendSaveLog(std::filesystem::path(path).parent_path().string(),message);
+}
+}
 std::string SavePath(const std::string& directory,const std::string& file) {
     if(directory.empty()||file.empty())return {};
     const auto base=std::filesystem::path(directory).lexically_normal();
@@ -43,40 +66,69 @@ std::string SavePath(const std::string& directory,const std::string& file) {
     return path.string();
 }
 bool ReadSaveFile(const std::string& path,std::vector<uint8_t>& out) {
+    if(path.find(".dat")!=std::string::npos)
+        LogForPath(path,"ReadSaveFile path="+path);
     std::ifstream in(path,std::ios::binary|std::ios::ate);
-    if(!in || in.tellg()<0 || in.tellg()>max_bytes)return false;
-    std::vector<uint8_t> next(static_cast<size_t>(in.tellg()));in.seekg(0);
-    if(!next.empty() && !in.read(reinterpret_cast<char*>(next.data()),next.size()))return false;
+    if(!in) {
+        if(path.find(".dat")!=std::string::npos)
+            LogForPath(path,"ReadSaveFile open failed path="+path+" errno="+std::to_string(errno));
+        return false;
+    }
+    const auto size=in.tellg();
+    if(size<0 || size>max_bytes) {
+        if(path.find(".dat")!=std::string::npos)
+            LogForPath(path,"ReadSaveFile bad size="+std::to_string((long long)size)+" path="+path);
+        return false;
+    }
+    std::vector<uint8_t> next(static_cast<size_t>(size));in.seekg(0);
+    if(!next.empty() && !in.read(reinterpret_cast<char*>(next.data()),next.size())) {
+        if(path.find(".dat")!=std::string::npos)
+            LogForPath(path,"ReadSaveFile read failed path="+path);
+        return false;
+    }
     out=std::move(next);return true;
 }
 bool WriteSaveFile(const std::string& path,const std::vector<uint8_t>& bytes) {
     if(path.empty() || bytes.size()>max_bytes)return false;
+    LogForPath(path,"WriteSaveFile path="+path+" bytes="+std::to_string(bytes.size()));
     static std::atomic<uint64_t> serial{0};
     const auto tmp=path+".tmp."+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+
         "."+std::to_string(++serial);
     bool ok=false;
 #if !defined(_WIN32)
     const int fd=open(tmp.c_str(),O_CREAT|O_EXCL|O_WRONLY,0600);
-    if(fd<0)return false;
+    if(fd<0) {
+        LogForPath(path,"WriteSaveFile open tmp failed errno="+std::to_string(errno));
+        return false;
+    }
     size_t done=0;
     while(done<bytes.size()) {
         const auto n=write(fd,bytes.data()+done,bytes.size()-done);
         if(n<0 && errno==EINTR)continue;
         if(n<=0)break;done+=n;
     }
-    ok=done==bytes.size() && fsync(fd)==0;
-    if(close(fd)!=0)ok=false;
+    const int synced=fsync(fd);
+    ok=done==bytes.size() && synced==0;
+    const int synced_errno=errno;
+    const int closed=close(fd);
+    if(closed!=0)ok=false;
+    LogForPath(path,"WriteSaveFile tmp write done="+std::to_string(done)+
+        " fsync="+std::to_string(synced)+" errno="+std::to_string(synced_errno)+
+        " close="+std::to_string(closed));
 #else
     {std::ofstream out(std::filesystem::path(tmp),std::ios::binary|std::ios::trunc);
      if(out){out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());out.flush();ok=bool(out);}}
 #endif
     if(ok) {
         if(std::rename(tmp.c_str(),path.c_str())!=0) {
+            LogForPath(path,"WriteSaveFile rename failed errno="+std::to_string(errno));
 #ifdef __SWITCH__
             // Horizon fsFsRenameFile refuses to overwrite an existing target;
             // remove it first and fall back to a direct rewrite if needed.
             std::remove(path.c_str());
             if(std::rename(tmp.c_str(),path.c_str())!=0) {
+                const int rename_errno=errno;
+                LogForPath(path,"WriteSaveFile rename2 failed errno="+std::to_string(rename_errno));
                 std::remove(tmp.c_str());
                 const int fd2=open(path.c_str(),O_CREAT|O_TRUNC|O_WRONLY,0600);
                 if(fd2>=0) {
@@ -87,9 +139,16 @@ bool WriteSaveFile(const std::string& path,const std::vector<uint8_t>& bytes) {
                         if(n<=0)break;
                         off+=n;
                     }
-                    ok=off==bytes.size() && fsync(fd2)==0;
-                    if(close(fd2)!=0)ok=false;
+                    const int synced2=fsync(fd2);
+                    ok=off==bytes.size() && synced2==0;
+                    const int synced2_errno=errno;
+                    const int closed2=close(fd2);
+                    if(closed2!=0)ok=false;
+                    LogForPath(path,"WriteSaveFile fallback fd2 write="+std::to_string(off)+
+                        " fsync="+std::to_string(synced2)+" errno="+std::to_string(synced2_errno)+
+                        " close="+std::to_string(closed2)+" ok="+std::to_string((int)ok));
                 } else {
+                    LogForPath(path,"WriteSaveFile fallback open failed errno="+std::to_string(errno));
                     ok=false;
                 }
             }
@@ -99,6 +158,7 @@ bool WriteSaveFile(const std::string& path,const std::vector<uint8_t>& bytes) {
         }
     }
     if(!ok)std::remove(tmp.c_str());
+    LogForPath(path,std::string("WriteSaveFile ")+(ok?"ok":"FAILED"));
     return ok;
 }
 bool EncodeVariableBank(const VariableBank& vars,bool checkpoint,std::vector<uint8_t>& out) {

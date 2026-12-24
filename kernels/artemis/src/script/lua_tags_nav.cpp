@@ -185,12 +185,14 @@ bool LuaEngine::TagExit(const std::string &tag, TagAttrs &m) {
 // script variable bank (fsave_pluto values) to disk so a [reset] reboot
 // can restore them (language config, system data, …).
 bool LuaEngine::TagSave(const std::string &tag, TagAttrs &m) {
+    AppendSaveLog(save_dir_,"TagSave file='"+m["file"]+"'");
     if(m.count("file") && !m.at("file").empty())SaveSnapshot(m.at("file"));
     else SaveSystemData();
     return true;
 }
 
 bool LuaEngine::TagLoad(const std::string &tag, TagAttrs &m) {
+    AppendSaveLog(save_dir_,"TagLoad file='"+m["file"]+"'");
     if (m.count("file")) return LoadSnapshot(m.at("file"));
     return true;
 }
@@ -213,9 +215,14 @@ bool LuaEngine::TagSaveSs(const std::string &tag, TagAttrs &m) {
     };
     const int width=dimension("width",save_image_.width),height=dimension("height",save_image_.height);
     const auto path=SavePath(save_dir_,file);std::vector<uint8_t> png;
-    if(path.empty() || !save_image_.EncodePng(width,height,png) || !WriteSaveFile(path,png))
+    if(path.empty() || !save_image_.EncodePng(width,height,png) || !WriteSaveFile(path,png)) {
+        AppendSaveLog(save_dir_,"savess failed file='"+file+"' path='"+path+
+            "' image="+std::to_string(save_image_.width)+"x"+std::to_string(save_image_.height));
         Log(kLogError,"savess: cannot save scene thumbnail "+file);
-    else Log(kLogInfo,"savess: wrote "+file+" "+std::to_string(width)+"x"+std::to_string(height));
+    } else {
+        AppendSaveLog(save_dir_,"savess wrote "+path+" "+std::to_string(width)+"x"+std::to_string(height));
+        Log(kLogInfo,"savess: wrote "+file+" "+std::to_string(width)+"x"+std::to_string(height));
+    }
     return true;
 }
 

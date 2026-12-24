@@ -2139,11 +2139,13 @@ void LuaEngine::SetSaveDir(const std::string &dir) {
     save_dir_ = dir;
     sysvals_["savepath"] = dir;
     if (compositor_) compositor_->SetSaveDirectory(dir);
+    AppendSaveLog(dir, "=== session start save_dir=" + dir);
 }
 bool LuaEngine::SaveSystemData() {
     VariableBank items;for(const auto& kv:vars_)if(kv.first.rfind("t.",0)!=0)items.insert(kv);
     std::vector<uint8_t> bytes;const auto path=SavePath(save_dir_,"system.dat");
     if(!EncodeVariableBank(items,false,bytes) || !WriteSaveFile(path,bytes)) {
+        AppendSaveLog(save_dir_, "SaveSystemData failed path=" + path);
         Log(kLogError,"save: cannot write system bank "+path);return false;
     }
     return true;
@@ -2174,13 +2176,15 @@ void LuaEngine::LoadSystemData() {
 }
 bool LuaEngine::SaveSnapshot(const std::string& file) {
     const auto path=SavePath(save_dir_,file);
+    AppendSaveLog(save_dir_,"SaveSnapshot enter file='"+file+"' path='"+path+"'");
     const auto handler=event_handlers_.find("onSave");
     if(path.empty() || path==SavePath(save_dir_,"system.dat") || path==SavePath(save_dir_,"saveg.dat") ||
        saving_ || handler==event_handlers_.end() || handler->second.empty()) {
+        AppendSaveLog(save_dir_,"SaveSnapshot rejected (empty path/bad slot/saving/onSave missing)");
         Log(kLogError,"save: checkpoint needs a valid slot and onSave callback");return false;
     }
     saving_=true;const bool ready=CallEvent(handler->second,{{"file",file}},false);saving_=false;
-    if(!ready)return false;
+    if(!ready) {AppendSaveLog(save_dir_,"SaveSnapshot onSave handler failed");return false;}
 
     CheckpointV2 checkpoint;
     for(const auto& v:vars_) {
@@ -2194,6 +2198,7 @@ bool LuaEngine::SaveSnapshot(const std::string& file) {
     checkpoint.has_message_state=true;
     std::string error;
     if(compositor_ && !compositor_->CaptureScene(checkpoint.scene,error)) {
+        AppendSaveLog(save_dir_,"SaveSnapshot CaptureScene failed: "+error);
         Log(kLogError,"save: unsupported scene state: "+error);return false;
     }
     for(const auto& layer:lyevents_) for(const auto& event:layer.second) {
@@ -2205,22 +2210,35 @@ bool LuaEngine::SaveSnapshot(const std::string& file) {
         checkpoint.scene.push_back(std::move(command));
     }
     std::vector<uint8_t> bytes;
-    if(!EncodeCheckpointV2(checkpoint,bytes,error) || !WriteSaveFile(path,bytes)) {
+    const bool encoded=EncodeCheckpointV2(checkpoint,bytes,error);
+    AppendSaveLog(save_dir_,"SaveSnapshot encoded="+std::to_string((int)encoded)+
+        " bytes="+std::to_string(bytes.size())+" error='"+error+"'");
+    if(!encoded || !WriteSaveFile(path,bytes)) {
+        AppendSaveLog(save_dir_,"SaveSnapshot write failed file="+file+" error='"+error+"'");
         Log(kLogError,"save: checkpoint write failed "+file+": "+error);return false;
     }
     const bool system=SaveSystemData();
+    AppendSaveLog(save_dir_,"SaveSnapshot done system="+std::to_string((int)system));
     Log(system?kLogInfo:kLogError,"save: checkpoint "+file+(system?" committed":" saved; system bank failed"));
     return system;
 }
 
 bool LuaEngine::LoadSnapshot(const std::string& file) {
+    AppendSaveLog(save_dir_,"LoadSnapshot enter file='"+file+"'");
     auto handler=event_handlers_.find("onLoad");
     if(handler==event_handlers_.end() || handler->second.empty()) {
+        AppendSaveLog(save_dir_,"LoadSnapshot missing onLoad handler");
         Log(kLogError,"load: native snapshot requires the game's onLoad restorer");return false;
     }
     const auto path=SavePath(save_dir_,file);
+    AppendSaveLog(save_dir_,"LoadSnapshot path='"+path+"'");
     std::vector<uint8_t> bytes;
-    if(path.empty() || !ReadSaveFile(path,bytes)) {Log(kLogError,"load: cannot read slot "+file);return false;}
+    if(path.empty() || !ReadSaveFile(path,bytes)) {
+        AppendSaveLog(save_dir_,"LoadSnapshot read failed path='"+path+"'");
+        Log(kLogError,"load: cannot read slot "+file);return false;
+    }
+    AppendSaveLog(save_dir_,"LoadSnapshot read bytes="+std::to_string(bytes.size())+
+        " magic="+std::string((const char*)bytes.data(), std::min<size_t>(4,bytes.size())));
     const bool native=bytes.size()>=4 && std::memcmp(bytes.data(),"BOWS",4)==0;
     const bool legacy=bytes.size()>=8 && std::memcmp(bytes.data(),"ARCV",4)==0 && bytes[4]==1;
 
@@ -2228,18 +2246,25 @@ bool LuaEngine::LoadSnapshot(const std::string& file) {
         CheckpointV2 checkpoint;
         std::string error;
         if(!DecodeCheckpointV2(bytes,checkpoint,error)) {
+            AppendSaveLog(save_dir_,"LoadSnapshot decode failed: "+error);
             Log(kLogError,"load: invalid checkpoint "+file+": "+error);return false;
         }
-        if(!ValidateBankGraphs(L_,checkpoint.variables,error)) {Log(kLogError,"load: "+error);return false;}
+        if(!ValidateBankGraphs(L_,checkpoint.variables,error)) {
+            AppendSaveLog(save_dir_,"LoadSnapshot ValidateBankGraphs failed: "+error);
+            Log(kLogError,"load: "+error);return false;
+        }
         if(script_runner_ && !script_runner_->ValidateFlow(checkpoint.flow,error)) {
+            AppendSaveLog(save_dir_,"LoadSnapshot ValidateFlow failed: "+error);
             Log(kLogError,"load: invalid runner flow: "+error);return false;
         }
         if(compositor_ && !compositor_->ValidateScene(checkpoint.scene,error)) {
+            AppendSaveLog(save_dir_,"LoadSnapshot ValidateScene failed: "+error);
             Log(kLogError,"load: invalid scene: "+error);return false;
         }
         for(const auto& command:checkpoint.scene) if(command.name=="lyevent") {
             const auto id=command.attrs.find("id"),type=command.attrs.find("type");
             if(id==command.attrs.end() || id->second.empty() || type==command.attrs.end() || type->second.empty()) {
+                AppendSaveLog(save_dir_,"LoadSnapshot invalid layer event");
                 Log(kLogError,"load: invalid layer event");return false;
             }
         }
@@ -2277,16 +2302,23 @@ bool LuaEngine::LoadSnapshot(const std::string& file) {
         var_scopes_=checkpoint.scopes;
         advance(LoadPhase::SnapshotScene);
         if(compositor_ && !compositor_->RestoreScene(checkpoint.scene,error)) {
+            AppendSaveLog(save_dir_,"LoadSnapshot RestoreScene failed: "+error);
             Log(kLogError,"load: scene restore failed: "+error);return false;
         }
         if(script_runner_ && !script_runner_->RestoreFlow(checkpoint.flow,error)) {
+            AppendSaveLog(save_dir_,"LoadSnapshot RestoreFlow failed: "+error);
             Log(kLogError,"load: runner restore failed: "+error);return false;
         }
         for(const auto& command:checkpoint.scene) if(command.name=="lyevent") {
             StoreLyevent(command.attrs.at("id"),{command.attrs.begin(),command.attrs.end()});
         }
         advance(LoadPhase::RebuildDerived);
-        if(!CallEvent(handler->second,{{"file",file}},false)) return false;
+        if(!CallEvent(handler->second,{{"file",file}},false)) {
+            AppendSaveLog(save_dir_,"LoadSnapshot onLoad handler failed");
+            return false;
+        }
+        AppendSaveLog(save_dir_,"LoadSnapshot ok file="+file+
+            " layers="+std::to_string(checkpoint.scene.size()));
         Log(kLogInfo,"load: v2 checkpoint restored via onLoad: "+file+
             " layers="+std::to_string(checkpoint.scene.size()));
         return true;

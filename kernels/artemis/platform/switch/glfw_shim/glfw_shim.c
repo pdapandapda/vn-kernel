@@ -547,6 +547,13 @@ void glfwPollEvents(void)
         case SDL_EVENT_GAMEPAD_ADDED:
             if (!g_pad) g_pad = SDL_OpenGamepad(ev.gdevice.which);
             break;
+#ifndef __SWITCH__
+        // On Switch the libnx pad path above already maps physical A/B to
+        // left/right mouse and the left stick to the virtual cursor. SDL's
+        // positional gamepad mapping reports physical A (right face button)
+        // as EAST and would emit a second, conflicting right-click, and
+        // duplicates the stick motion. Keep only the buttons libnx does not
+        // handle (Start/Back/D-pad) below.
         case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
             int a = ev.gaxis.axis; float v = ev.gaxis.value / 32767.0f;
             if (v > -0.2f && v < 0.2f) v = 0.0f;
@@ -554,13 +561,16 @@ void glfwPollEvents(void)
             else if (a == SDL_GAMEPAD_AXIS_LEFTY) axis_sy = v;
             break;
         }
+#endif
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         case SDL_EVENT_GAMEPAD_BUTTON_UP: {
             int down = ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
             int act = down ? GLFW_PRESS : GLFW_RELEASE;
             switch (ev.gbutton.button) {
+#ifndef __SWITCH__
             case SDL_GAMEPAD_BUTTON_SOUTH: emit_mouse(w, GLFW_MOUSE_BUTTON_LEFT, act); break;
             case SDL_GAMEPAD_BUTTON_EAST: emit_mouse(w, GLFW_MOUSE_BUTTON_RIGHT, act); break;
+#endif
             case SDL_GAMEPAD_BUTTON_START: emit_key(w, GLFW_KEY_ENTER, act); break;
             case SDL_GAMEPAD_BUTTON_BACK: emit_key(w, GLFW_KEY_ESCAPE, act); break;
             case SDL_GAMEPAD_BUTTON_DPAD_UP: emit_key(w, GLFW_KEY_UP, act); break;
@@ -574,7 +584,9 @@ void glfwPollEvents(void)
         default: break;
         }
     }
+#ifndef __SWITCH__
     if (axis_sx != 0.0f || axis_sy != 0.0f) {
         move_cursor(w, axis_sx * 14.0f, axis_sy * 14.0f);
     }
+#endif
 }
