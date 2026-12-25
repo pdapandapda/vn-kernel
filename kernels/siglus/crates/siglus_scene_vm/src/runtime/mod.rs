@@ -12264,7 +12264,6 @@ fn sync_emote_object_recursive(
                     obj.emote.height,
                     obj.emote.rep_x,
                     obj.emote.rep_y,
-                    obj.button.alpha_test,
                 )
             });
             sprite.size_mode = SpriteSizeMode::Explicit { width, height };

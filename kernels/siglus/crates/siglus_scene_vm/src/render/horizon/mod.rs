@@ -138,7 +138,6 @@ struct EmoteTarget {
     feedback_valid: bool,
     resources: HashMap<u32, Texture>,
     version: u64,
-    hit_version: Option<u64>,
 }
 
 pub struct Renderer {
@@ -834,7 +833,6 @@ impl Renderer {
                     feedback_valid: false,
                     resources,
                     version: u64::MAX,
-                    hit_version: None,
                 },
             );
         }
@@ -848,15 +846,6 @@ impl Renderer {
             target.feedback_valid = target.version != u64::MAX;
             target.version = packet.version;
             self.draw_emote(packet);
-        }
-        let Some(target) = self.emotes.get_mut(&packet.render_id) else {
-            return;
-        };
-        if packet.alpha_readback && !packet.has_current_hit_surface() && target.hit_version != Some(packet.version) {
-            target.hit_version = Some(packet.version);
-            if let Some(rgba) = target.output.read() {
-                packet.publish_hit_alpha(rgba.chunks_exact(4).map(|px| px[3]).collect());
-            }
         }
     }
 

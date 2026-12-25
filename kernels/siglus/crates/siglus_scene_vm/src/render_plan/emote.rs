@@ -355,3 +355,286 @@ fn transform_sprite_point(sprite: &EmoteStaticSprite, point: [f32; 2]) -> [f32; 
         m[2] * local[0] + m[3] * local[1] + m[5],
     ]
 }
+
+/// CPU-side point hit test for a composed E-mote object.
+///
+/// Mirrors the GPU emote shader contract: triangle coverage at the pixel
+/// centre, interpolated `clip_rect` / wipe / vertex colour, point-sampled
+/// texture alpha, and the stencil increment/decrement mask chain. Feedback
+/// draws have no CPU copy of the previous frame and are treated as opaque
+/// when their geometry covers the point.
+pub(crate) fn emote_hit_test(packet: &EmoteRenderPacket, x: i32, y: i32) -> bool {
+    let width = packet.width.max(1);
+    let height = packet.height.max(1);
+    if x < 0 || y < 0 || x as u32 >= width || y as u32 >= height {
+        return false;
+    }
+    let clip_point = [
+        2.0 * (x as f32 + 0.5) / width as f32 - 1.0,
+        1.0 - 2.0 * (y as f32 + 0.5) / height as f32,
+    ];
+    let textures = &packet.textures;
+    plan_emote_draws(packet).iter().any(|draw| {
+        stencil_allows(draw, textures, clip_point)
+            && coverage_at(&draw.texture, &draw.vertices, textures, clip_point)
+    })
+}
+
+fn stencil_allows(
+    draw: &EmoteDraw,
+    textures: &HashMap<u32, crate::emote::EmoteDecodedTexture>,
+    clip_point: [f32; 2],
+) -> bool {
+    if draw.stencil_groups.is_empty() {
+        return true;
+    }
+    let initial = draw.stencil_initial_reference as u8;
+    let final_ref = draw.stencil_final_reference as u8;
+    let mut stencil = initial;
+    let mut reference = initial;
+    for group in &draw.stencil_groups {
+        if group.phase != 1 {
+            continue;
+        }
+        let group_ref = reference;
+        reference = reference.saturating_add(1);
+        if stencil == group_ref
+            && group
+                .sources
+                .iter()
+                .any(|source| coverage_at(&source.texture, &source.vertices, textures, clip_point))
+        {
+            stencil = stencil.wrapping_add(1);
+        }
+    }
+    if stencil == final_ref {
+        let outside = draw.stencil_groups.iter().any(|group| {
+            group.phase == 2
+                && group
+                    .sources
+                    .iter()
+                    .any(|source| coverage_at(&source.texture, &source.vertices, textures, clip_point))
+        });
+        if outside {
+            stencil = stencil.wrapping_sub(1);
+        }
+    }
+    stencil == final_ref
+}
+
+fn coverage_at(
+    texture: &EmoteTexture,
+    vertices: &[EmoteVertex],
+    textures: &HashMap<u32, crate::emote::EmoteDecodedTexture>,
+    clip_point: [f32; 2],
+) -> bool {
+    for tri in vertices.chunks_exact(3) {
+        let Some(weights) = barycentric(clip_point, tri[0].clip_position, tri[1].clip_position, tri[2].clip_position) else {
+            continue;
+        };
+        let [w0, w1, w2] = weights;
+        let lerp = |a: f32, b: f32, c: f32| w0 * a + w1 * b + w2 * c;
+        let model_x = lerp(tri[0].model_position[0], tri[1].model_position[0], tri[2].model_position[0]);
+        let model_y = lerp(tri[0].model_position[1], tri[1].model_position[1], tri[2].model_position[1]);
+        let clip_left = lerp(tri[0].clip_rect[0], tri[1].clip_rect[0], tri[2].clip_rect[0]);
+        let clip_top = lerp(tri[0].clip_rect[1], tri[1].clip_rect[1], tri[2].clip_rect[1]);
+        let clip_right = lerp(tri[0].clip_rect[2], tri[1].clip_rect[2], tri[2].clip_rect[2]);
+        let clip_bottom = lerp(tri[0].clip_rect[3], tri[1].clip_rect[3], tri[2].clip_rect[3]);
+        if model_x < clip_left || model_y < clip_top || model_x > clip_right || model_y > clip_bottom {
+            continue;
+        }
+        let u = lerp(tri[0].texcoord[0], tri[1].texcoord[0], tri[2].texcoord[0]);
+        let v = lerp(tri[0].texcoord[1], tri[1].texcoord[1], tri[2].texcoord[1]);
+        let color_alpha = lerp(tri[0].color[3], tri[1].color[3], tri[2].color[3]);
+        let mut alpha = texture_alpha(texture, textures, u, v) * color_alpha;
+        let wipe_z = lerp(tri[0].wipe[2], tri[1].wipe[2], tri[2].wipe[2]);
+        if wipe_z > 0.5 {
+            let wipe_x = lerp(tri[0].wipe[0], tri[1].wipe[0], tri[2].wipe[0]);
+            let wipe_y = lerp(tri[0].wipe[1], tri[1].wipe[1], tri[2].wipe[1]);
+            alpha = (alpha * wipe_x + wipe_y).clamp(0.0, 1.0);
+        }
+        if alpha > 0.003 {
+            return true;
+        }
+    }
+    false
+}
+
+fn barycentric(point: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> Option<[f32; 3]> {
+    let v0 = [b[0] - a[0], b[1] - a[1]];
+    let v1 = [c[0] - a[0], c[1] - a[1]];
+    let v2 = [point[0] - a[0], point[1] - a[1]];
+    let denom = v0[0] * v1[1] - v1[0] * v0[1];
+    if denom.abs() < 1.0e-12 {
+        return None;
+    }
+    let w1 = (v2[0] * v1[1] - v1[0] * v2[1]) / denom;
+    let w2 = (v0[0] * v2[1] - v2[0] * v0[1]) / denom;
+    let w0 = 1.0 - w1 - w2;
+    // Match the rasterizer's top-left boundary inclusion closely enough for
+    // cursor hit testing.
+    let eps = -1.0e-5;
+    (w0 >= eps && w1 >= eps && w2 >= eps).then_some([w0, w1, w2])
+}
+
+fn texture_alpha(
+    texture: &EmoteTexture,
+    textures: &HashMap<u32, crate::emote::EmoteDecodedTexture>,
+    u: f32,
+    v: f32,
+) -> f32 {
+    let EmoteTexture::Resource(index) = texture else {
+        // Feedback (previous frame) has no CPU-side texture; let geometry
+        // decide so hit testing never blocks on a GPU copy.
+        return 1.0;
+    };
+    let Some(image) = textures.get(index) else {
+        return 0.0;
+    };
+    if image.width == 0 || image.height == 0 {
+        return 0.0;
+    }
+    let texel_x = ((u * image.width as f32).floor() as i64).clamp(0, image.width as i64 - 1) as usize;
+    let texel_y = ((v * image.height as f32).floor() as i64).clamp(0, image.height as i64 - 1) as usize;
+    let offset = (texel_y * image.width as usize + texel_x) * 4 + 3;
+    image.rgba.get(offset).copied().unwrap_or(0) as f32 / 255.0
+}
+
+#[cfg(test)]
+mod hit_tests {
+    use super::*;
+    use crate::emote::EmoteDecodedTexture;
+    use std::sync::Arc;
+
+    fn vertex(
+        clip: [f32; 2],
+        model: [f32; 2],
+        uv: [f32; 2],
+        alpha: f32,
+        clip_rect: [f32; 4],
+    ) -> EmoteVertex {
+        EmoteVertex {
+            clip_position: clip,
+            model_position: model,
+            texcoord: uv,
+            color: [1.0, 1.0, 1.0, alpha],
+            blend_mode: 0.0,
+            clip_rect,
+            wipe: [0.0, 0.0, 0.0],
+        }
+    }
+
+    fn quad(clip_rect: [f32; 4], alpha: f32) -> Vec<EmoteVertex> {
+        let uv = |x: f32, y: f32| [x, y];
+        let v = |x: f32, y: f32| {
+            let p = [x, y];
+            vertex(p, p, uv((x + 1.0) * 0.5, (y + 1.0) * 0.5), alpha, clip_rect)
+        };
+        vec![
+            v(-1.0, 1.0),
+            v(-1.0, -1.0),
+            v(1.0, 1.0),
+            v(1.0, 1.0),
+            v(-1.0, -1.0),
+            v(1.0, -1.0),
+        ]
+    }
+
+    fn half_quad(left: bool) -> Vec<EmoteVertex> {
+        let x0 = if left { -1.0 } else { 0.0 };
+        let x1 = if left { 0.0 } else { 1.0 };
+        let v = |x: f32, y: f32| {
+            let p = [x, y];
+            vertex(p, p, [0.25, 0.5], 1.0, [-1e30, -1e30, 1e30, 1e30])
+        };
+        vec![
+            v(x0, 1.0),
+            v(x0, -1.0),
+            v(x1, 1.0),
+            v(x1, 1.0),
+            v(x0, -1.0),
+            v(x1, -1.0),
+        ]
+    }
+
+    fn checker_textures() -> HashMap<u32, EmoteDecodedTexture> {
+        // Left column opaque, right column transparent.
+        let mut rgba = Vec::new();
+        for _y in 0..2 {
+            rgba.extend_from_slice(&[255, 255, 255, 255]); // x=0
+            rgba.extend_from_slice(&[255, 255, 255, 0]); // x=1
+        }
+        HashMap::from([(
+            7,
+            EmoteDecodedTexture {
+                width: 2,
+                height: 2,
+                rgba: Arc::new(rgba),
+            },
+        )])
+    }
+
+    #[test]
+    fn geometry_respects_texture_alpha_and_color() {
+        let textures = checker_textures();
+        let quad = quad([-1e30, -1e30, 1e30, 1e30], 1.0);
+        assert!(coverage_at(&EmoteTexture::Resource(7), &quad, &textures, [-0.5, 0.0]));
+        assert!(!coverage_at(&EmoteTexture::Resource(7), &quad, &textures, [0.5, 0.0]));
+        let transparent = quad_alpha([-1e30, -1e30, 1e30, 1e30], 0.0);
+        assert!(!coverage_at(&EmoteTexture::Resource(7), &transparent, &textures, [-0.5, 0.0]));
+    }
+
+    fn quad_alpha(clip_rect: [f32; 4], alpha: f32) -> Vec<EmoteVertex> {
+        quad(clip_rect, alpha)
+    }
+
+    #[test]
+    fn geometry_respects_clip_rect() {
+        let textures = checker_textures();
+        let clipped = quad([-0.5, -0.5, 0.5, 0.5], 1.0);
+        assert!(coverage_at(&EmoteTexture::Resource(7), &clipped, &textures, [-0.25, 0.0]));
+        assert!(!coverage_at(&EmoteTexture::Resource(7), &clipped, &textures, [0.8, 0.0]));
+    }
+
+    #[test]
+    fn stencil_increment_masks_color() {
+        let textures = checker_textures();
+        let draw = EmoteDraw {
+            texture: EmoteTexture::Resource(7),
+            vertices: quad([-1e30, -1e30, 1e30, 1e30], 1.0),
+            blend_index: 0,
+            stencil_groups: vec![EmoteStencilGroup {
+                phase: 1,
+                sources: vec![EmoteStencilSource {
+                    texture: EmoteTexture::Resource(7),
+                    vertices: half_quad(true),
+                }],
+            }],
+            stencil_initial_reference: 0,
+            stencil_final_reference: 1,
+        };
+        assert!(stencil_allows(&draw, &textures, [-0.5, 0.0]));
+        assert!(!stencil_allows(&draw, &textures, [0.5, 0.0]));
+    }
+
+    #[test]
+    fn stencil_phase_two_punches_hole() {
+        let textures = checker_textures();
+        let draw = EmoteDraw {
+            texture: EmoteTexture::Resource(7),
+            vertices: quad([-1e30, -1e30, 1e30, 1e30], 1.0),
+            blend_index: 0,
+            stencil_groups: vec![EmoteStencilGroup {
+                phase: 2,
+                sources: vec![EmoteStencilSource {
+                    texture: EmoteTexture::Resource(7),
+                    vertices: half_quad(true),
+                }],
+            }],
+            stencil_initial_reference: 1,
+            stencil_final_reference: 1,
+        };
+        assert!(!stencil_allows(&draw, &textures, [-0.5, 0.0]));
+        assert!(stencil_allows(&draw, &textures, [0.5, 0.0]));
+    }
+}

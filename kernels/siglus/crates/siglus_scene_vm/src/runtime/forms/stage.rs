@@ -4518,7 +4518,6 @@ fn bind_emote_backend_with_layers(
                 obj.emote.height,
                 obj.emote.rep_x,
                 obj.emote.rep_y,
-                obj.button.alpha_test,
             )
         });
         sprite.fit = SpriteFit::PixelRect;
@@ -4565,7 +4564,6 @@ fn refresh_emote_sprite(ctx: &mut CommandContext, obj: &mut ObjectState) {
                 obj.emote.height,
                 obj.emote.rep_x,
                 obj.emote.rep_y,
-                obj.button.alpha_test,
             )
         });
         sprite.size_mode = SpriteSizeMode::Explicit { width, height };

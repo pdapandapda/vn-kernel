@@ -98,7 +98,6 @@ struct EmoteTarget {
     feedback_valid: bool,
     resources: HashMap<u32, Texture>,
     version: u64,
-    hit_version: Option<u64>,
 }
 
 pub struct Renderer {
@@ -1219,7 +1218,6 @@ impl Renderer {
                     feedback_valid: false,
                     resources,
                     version: u64::MAX,
-                    hit_version: None,
                 },
             );
         }
@@ -1234,26 +1232,6 @@ impl Renderer {
             target.feedback_valid = target.version != u64::MAX;
             target.version = packet.version;
             self.draw_emote(packet);
-        }
-        let Some(target) = self.emotes.get_mut(&packet.render_id) else {
-            return;
-        };
-        if packet.alpha_readback
-            && !packet.has_current_hit_surface()
-            && target.hit_version != Some(packet.version)
-        {
-            target.hit_version = Some(packet.version);
-            self.gpu.finish();
-            let target = &self.emotes[&packet.render_id];
-            let (data, stride) = target.output.pixels();
-            let (w, h) = (target.output.width as usize, target.output.height as usize);
-            let mut alpha = vec![0u8; w * h];
-            for y in 0..h {
-                for x in 0..w {
-                    alpha[y * w + x] = unsafe { *data.add(y * stride + x * 4 + 3) };
-                }
-            }
-            packet.publish_hit_alpha(alpha);
         }
     }
 
