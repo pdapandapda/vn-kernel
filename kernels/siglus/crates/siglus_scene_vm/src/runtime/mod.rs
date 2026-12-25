@@ -477,6 +477,8 @@ pub struct CommandContext {
     pub(crate) controller_cursor_visible: bool,
     #[cfg(target_os = "horizon")]
     controller_cursor_image: Option<crate::image_manager::ImageHandle>,
+    #[cfg(target_os = "horizon")]
+    controller_cursor_hot: (i32, i32),
     failed_gfx_image_repairs: HashSet<(String, i64, usize, String, u32)>,
 
     /// Optional project-provided form handler (game-specific).
@@ -1618,6 +1620,8 @@ impl CommandContext {
             controller_cursor_visible: false,
             #[cfg(target_os = "horizon")]
             controller_cursor_image: None,
+            #[cfg(target_os = "horizon")]
+            controller_cursor_hot: (0, 0),
             failed_gfx_image_repairs: HashSet::default(),
             external_forms: None,
             native_ui_backend: None,
@@ -2225,33 +2229,43 @@ impl CommandContext {
 
     #[cfg(target_os = "horizon")]
     fn append_controller_cursor(&mut self, list: &mut Vec<RenderSprite>) {
+        let (image, hot_x, hot_y) = if let Some(image) = self.controller_cursor_image.clone() {
+            let (hx, hy) = self.controller_cursor_hot;
+            (image, hx, hy)
+        } else {
+            let (cursor, hx, hy) = match load_controller_cursor_asset() {
+                Some(v) => v,
+                None => {
+                    eprintln!("[siglus][cursor] default.cur unavailable, fallback arrow");
+                    (build_controller_arrow_image(), 1, 1)
+                }
+            };
+            let image = self.images.insert_image(cursor);
+            self.controller_cursor_image = Some(image.clone());
+            self.controller_cursor_hot = (hx, hy);
+            (image, hx, hy)
+        };
         #[cfg(target_os = "horizon")]
         {
             use std::sync::atomic::{AtomicBool, Ordering};
             static LOGGED: AtomicBool = AtomicBool::new(false);
             if !LOGGED.swap(true, Ordering::Relaxed) {
                 eprintln!(
-                    "[siglus][cursor] drawing controller arrow at ({},{})",
-                    self.input.mouse_x, self.input.mouse_y
+                    "[siglus][cursor] drawing default.cur cursor at ({},{}) hot=({},{})",
+                    self.input.mouse_x, self.input.mouse_y, hot_x, hot_y
                 );
             }
         }
-        let image = self.controller_cursor_image.get_or_insert_with(|| {
-            let arrow = build_controller_arrow_image();
-            self.images.insert_image(arrow)
-        });
         list.push(RenderSprite::with_sorter(
             None,
             None,
             i32::MAX,
             i32::MAX,
             Sprite {
-                image_id: Some(image.clone()),
+                image_id: Some(image),
                 visible: true,
-                // The arrow texture has a 1px outline margin around the
-                // hotspot (tip at 1,1).
-                x: self.input.mouse_x - 1,
-                y: self.input.mouse_y - 1,
+                x: self.input.mouse_x.saturating_sub(hot_x),
+                y: self.input.mouse_y.saturating_sub(hot_y),
                 order: i32::MAX,
                 ..Default::default()
             },
@@ -17904,6 +17918,113 @@ mod load_message_window_tests {
 
 #[cfg(test)]
 mod object_mask_tests;
+
+/// 虚拟光标素材:与 krkr Switch 用同一份 `Res/default.cur`(32bpp ICONDIR)。
+/// 优先从 NRO romfs 读,其次 SD 卡 vnrun/Res 目录;失败返回 None 再退回
+/// 程序化箭头。
+#[cfg(target_os = "horizon")]
+fn load_controller_cursor_asset() -> Option<(crate::assets::RgbaImage, i32, i32)> {
+    for path in ["romfs:/default.cur", "sdmc:/switch/vnrun/Res/default.cur"] {
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        if let Some(parsed) = parse_cur_rgba(&bytes) {
+            eprintln!(
+                "[siglus][cursor] default.cur loaded from {path}: {}x{} hot=({},{})",
+                parsed.0.width, parsed.0.height, parsed.1, parsed.2
+            );
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+/// 解析 Windows .cur(ICONDIR type=2,32bpp BI_RGB),语义对齐 krkr 的
+/// TVPLoadCursorCur:位图自下而上、AND 掩码 1=透明、alpha 全 0 由掩码补不透明。
+#[cfg(target_os = "horizon")]
+fn parse_cur_rgba(d: &[u8]) -> Option<(crate::assets::RgbaImage, i32, i32)> {
+    let rd16 = |at: usize| -> Option<u16> {
+        Some(u16::from_le_bytes(d.get(at..at + 2)?.try_into().ok()?))
+    };
+    let rd32 = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
+    };
+    if d.len() < 22 || rd16(0)? != 0 || rd16(2)? != 2 {
+        return None;
+    }
+    let count = rd16(4)? as usize;
+    if count == 0 || 6 + count * 16 > d.len() {
+        return None;
+    }
+    let mut best = 0usize;
+    let mut best_area = -1i32;
+    for i in 0..count {
+        let e = &d[6 + i * 16..];
+        let w = if e[0] == 0 { 256 } else { i32::from(e[0]) };
+        let h = if e[1] == 0 { 256 } else { i32::from(e[1]) };
+        if w * h > best_area {
+            best_area = w * h;
+            best = i;
+        }
+    }
+    let e = &d[6 + best * 16..];
+    let hot_x = i32::from(u16::from(e[4]) | (u16::from(e[5]) << 8));
+    let hot_y = i32::from(u16::from(e[6]) | (u16::from(e[7]) << 8));
+    let img_off = u32::from_le_bytes(e[12..16].try_into().ok()?) as usize;
+    let hdr = d.get(img_off..img_off + 40)?;
+    let hdr_size = u32::from_le_bytes(hdr[0..4].try_into().ok()?);
+    let bmp_w = i32::from_le_bytes(hdr[4..8].try_into().ok()?);
+    let bmp_h = i32::from_le_bytes(hdr[8..12].try_into().ok()?);
+    let bit_count = u16::from_le_bytes(hdr[14..16].try_into().ok()?);
+    let compression = u32::from_le_bytes(hdr[16..20].try_into().ok()?);
+    if hdr_size != 40 || compression != 0 || bit_count != 32 {
+        return None;
+    }
+    let (w, h) = (bmp_w, bmp_h / 2);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let (wu, hu) = (w as usize, h as usize);
+    let xor_bytes = wu * hu * 4;
+    let mask_pitch = (((wu + 7) / 8) + 3) / 4 * 4;
+    let mask_bytes = mask_pitch * hu;
+    let xor_pix = d.get(img_off + 40..img_off + 40 + xor_bytes)?;
+    let mask = d.get(img_off + 40 + xor_bytes..img_off + 40 + xor_bytes + mask_bytes)?;
+    let mut rgba = vec![0u8; wu * hu * 4];
+    for y in 0..hu {
+        let sy = hu - 1 - y;
+        let src = &xor_pix[sy * wu * 4..(sy + 1) * wu * 4];
+        let mrow = &mask[sy * mask_pitch..(sy + 1) * mask_pitch];
+        let dst = &mut rgba[y * wu * 4..(y + 1) * wu * 4];
+        for x in 0..wu {
+            let b = src[x * 4];
+            let g = src[x * 4 + 1];
+            let r = src[x * 4 + 2];
+            let mut a = src[x * 4 + 3];
+            let masked = ((mrow[x >> 3] >> (7 - (x & 7))) & 1) != 0;
+            if masked {
+                a = 0;
+            } else if a == 0 {
+                a = 255;
+            }
+            dst[x * 4] = r;
+            dst[x * 4 + 1] = g;
+            dst[x * 4 + 2] = b;
+            dst[x * 4 + 3] = a;
+        }
+    }
+    Some((
+        crate::assets::RgbaImage {
+            width: w as u32,
+            height: h as u32,
+            center_x: 0,
+            center_y: 0,
+            rgba,
+        },
+        hot_x,
+        hot_y,
+    ))
+}
 
 #[cfg(target_os = "horizon")]
 fn build_controller_arrow_image() -> crate::assets::RgbaImage {

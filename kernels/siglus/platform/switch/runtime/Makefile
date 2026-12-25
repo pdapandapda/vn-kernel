@@ -94,7 +94,10 @@ $(TARGET).elf: $(OBJECTS) rust
 $(TARGET).nacp:
 	$(NACPTOOL) --create "Siglus Switch" "siglus_rs" "0.1.0" $@ --titleid=0100A11C5EED0001
 
-$(TARGET).nro: $(TARGET).elf $(TARGET).nacp $(SHADERS) $(SPVS)
+$(ROMFS)/default.cur: ../../../../krkr/Res/default.cur | $(ROMFS)/shaders
+	cp -f $< $@
+
+$(TARGET).nro: $(TARGET).elf $(TARGET).nacp $(SHADERS) $(SPVS) $(ROMFS)/default.cur
 	$(ELF2NRO) $< $@ --nacp=$(TARGET).nacp --romfsdir=$(ROMFS)
 
 # The same ELF compressed as an NSO: identical code to the NRO payload, used
