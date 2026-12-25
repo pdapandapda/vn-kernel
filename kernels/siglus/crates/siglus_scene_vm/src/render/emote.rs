@@ -714,8 +714,9 @@ fn build_draws(device: &wgpu::Device, packet: &EmoteRenderPacket) -> Result<Vec<
             usage: wgpu::BufferUsages::VERTEX,
         })
     };
-    Ok(plan_emote_draws(packet)
-        .into_iter()
+    let draws = plan_emote_draws(packet);
+    Ok(draws
+        .iter()
         .map(|draw| Draw {
             texture: draw.texture,
             vertex_buffer: buffer(&draw.vertices, "siglus-emote-draw-vertices"),
@@ -723,12 +724,12 @@ fn build_draws(device: &wgpu::Device, packet: &EmoteRenderPacket) -> Result<Vec<
             blend_index: draw.blend_index,
             stencil_groups: draw
                 .stencil_groups
-                .into_iter()
+                .iter()
                 .map(|group| StencilGroup {
                     phase: group.phase,
                     sources: group
                         .sources
-                        .into_iter()
+                        .iter()
                         .map(|source| StencilSource {
                             texture: source.texture,
                             vertex_buffer: buffer(

@@ -10,4 +10,4 @@ publish = false
 # The same naga as wgpu 0.20 (the desktop renderer), so the WGSL is read
 # exactly as the desktop reads it.
 [dependencies]
-naga = { version = "0.20", features = ["wgsl-in", "glsl-out"] }
+naga = { version = "0.20", features = ["wgsl-in", "glsl-out", "spv-out"] }

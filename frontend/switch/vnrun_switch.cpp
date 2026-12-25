@@ -299,8 +299,16 @@ struct VnrunConfig {
     bool krkr_fps = false;
     // -render=<auto|vulkan|opengl|software>，auto 时不传参
     std::string krkr_renderer = "auto";
+    // siglus 在 Switch 上的渲染方式：deko3d（默认）/ vulkan（NVK）
+    std::string siglus_renderer = "deko3d";
 };
 static VnrunConfig g_vnrun_cfg;
+
+static std::string NormalizeSiglusRenderer(const std::string &value)
+{
+    if (value == "vulkan" || value == "vk") return "vulkan";
+    return "deko3d";
+}
 
 static VnrunConfig LoadVnrunConfig()
 {
@@ -322,6 +330,8 @@ static VnrunConfig LoadVnrunConfig()
             std::string v = line + 14;
             if (v == "auto" || v == "vulkan" || v == "opengl" || v == "software")
                 cfg.krkr_renderer = v;
+        } else if (strncmp(line, "siglus_renderer=", 16) == 0) {
+            cfg.siglus_renderer = NormalizeSiglusRenderer(line + 16);
         }
     }
     fclose(f);
@@ -334,8 +344,9 @@ static void SaveVnrunConfig(const VnrunConfig &cfg)
     mkdir("sdmc:/switch/vnrun", 0777);
     FILE *f = fopen("sdmc:/switch/vnrun/vnrun.ini", "wb");
     if (!f) return;
-    fprintf(f, "[vnrun]\nlast_target=%s\nkrkr_fps=%d\nkrkr_renderer=%s\n",
-            cfg.last_target.c_str(), cfg.krkr_fps ? 1 : 0, cfg.krkr_renderer.c_str());
+    fprintf(f, "[vnrun]\nlast_target=%s\nkrkr_fps=%d\nkrkr_renderer=%s\nsiglus_renderer=%s\n",
+            cfg.last_target.c_str(), cfg.krkr_fps ? 1 : 0, cfg.krkr_renderer.c_str(),
+            cfg.siglus_renderer.c_str());
     fclose(f);
 }
 
@@ -401,6 +412,8 @@ static bool ChainloadKernel(const std::string &id, const std::string &target_in,
         extra_args += g_vnrun_cfg.krkr_fps ? " -fps=1" : " -fps=0";
         if (!g_vnrun_cfg.krkr_renderer.empty() && g_vnrun_cfg.krkr_renderer != "auto")
             extra_args += " -render=" + g_vnrun_cfg.krkr_renderer;
+    } else if (id == "siglus") {
+        extra_args += " -render=" + NormalizeSiglusRenderer(g_vnrun_cfg.siglus_renderer);
     }
     char argv[1600];
     std::snprintf(argv, sizeof(argv), "\"%s\" \"%s\"%s", nro.c_str(), target.c_str(),
@@ -454,6 +467,21 @@ static int RendererOptIndexOf(const std::string &value)
 {
     for (int i = 0; i < kRendererOptionCount; ++i)
         if (value == kRendererOptions[i].key) return i;
+    return 0;
+}
+
+// siglus 内核可选渲染后端（Switch）
+static const RendererOption kSiglusRendererOptions[] = {
+    {"deko3d", "deko3d（默认）", "deko3d 原生渲染：现有默认路径，兼容性最好"},
+    {"vulkan", "vulkan（NVK）", "Vulkan / NVK：通过 VK_NN_vi_surface 呈现"},
+};
+static constexpr int kSiglusRendererOptionCount =
+    int(sizeof(kSiglusRendererOptions) / sizeof(kSiglusRendererOptions[0]));
+
+static int SiglusRendererOptIndexOf(const std::string &value)
+{
+    for (int i = 0; i < kSiglusRendererOptionCount; ++i)
+        if (value == kSiglusRendererOptions[i].key) return i;
     return 0;
 }
 
@@ -640,6 +668,7 @@ static int RunFrontend(int argc, char **argv)
     int kernel_settings_sel = 0;   // 内核设置页：0=渲染后端 1=FPS 开关
     std::string kernel_settings_id;
     int renderer_idx = RendererOptIndexOf(g_vnrun_cfg.krkr_renderer);
+    int siglus_renderer_idx = SiglusRendererOptIndexOf(g_vnrun_cfg.siglus_renderer);
 
     auto change_dir = [&](const std::string &next) {
         current_dir = NormalizeDir(next);
@@ -696,14 +725,15 @@ static int RunFrontend(int argc, char **argv)
         if (page == LauncherPage::KernelSettings) {
             const KernelDesc *kd = FindKernel(kernel_settings_id);
             const bool is_krkr = (kernel_settings_id == "krkr");
+            const bool is_siglus = (kernel_settings_id == "siglus");
             if (can_act && (kDown & HidNpadButton_Plus)) { running = false; break; }
             if (can_act && (kDown & HidNpadButton_B)) {
                 cooldown = now + 180;
                 page = LauncherPage::Settings;
                 continue;
             }
-            if (is_krkr) {
-                if (can_act && (kDown & (HidNpadButton_AnyUp | HidNpadButton_AnyDown))) {
+            if (is_krkr || is_siglus) {
+                if (is_krkr && can_act && (kDown & (HidNpadButton_AnyUp | HidNpadButton_AnyDown))) {
                     cooldown = now + 150;
                     kernel_settings_sel = (kernel_settings_sel == 0) ? 1 : 0;
                     continue;
@@ -714,6 +744,13 @@ static int RunFrontend(int argc, char **argv)
                     SaveVnrunConfig(g_vnrun_cfg);
                     LogLine("[vnrun] krkr renderer -> %s", g_vnrun_cfg.krkr_renderer.c_str());
                 };
+                auto cycle_siglus_renderer = [&](int delta) {
+                    siglus_renderer_idx = (siglus_renderer_idx + delta + kSiglusRendererOptionCount) %
+                                          kSiglusRendererOptionCount;
+                    g_vnrun_cfg.siglus_renderer = kSiglusRendererOptions[siglus_renderer_idx].key;
+                    SaveVnrunConfig(g_vnrun_cfg);
+                    LogLine("[vnrun] siglus renderer -> %s", g_vnrun_cfg.siglus_renderer.c_str());
+                };
                 auto toggle_fps = [&]() {
                     g_vnrun_cfg.krkr_fps = !g_vnrun_cfg.krkr_fps;
                     SaveVnrunConfig(g_vnrun_cfg);
@@ -721,12 +758,16 @@ static int RunFrontend(int argc, char **argv)
                 };
                 if (can_act) {
                     if (kDown & (HidNpadButton_Right | HidNpadButton_A)) {
-                        if (kernel_settings_sel == 0) cycle_renderer(1); else toggle_fps();
+                        if (is_siglus) cycle_siglus_renderer(1);
+                        else if (kernel_settings_sel == 0) cycle_renderer(1);
+                        else toggle_fps();
                         cooldown = now + 180;
                         continue;
                     }
                     if (kDown & HidNpadButton_Left) {
-                        if (kernel_settings_sel == 0) cycle_renderer(-1); else toggle_fps();
+                        if (is_siglus) cycle_siglus_renderer(-1);
+                        else if (kernel_settings_sel == 0) cycle_renderer(-1);
+                        else toggle_fps();
                         cooldown = now + 180;
                         continue;
                     }
@@ -737,11 +778,12 @@ static int RunFrontend(int argc, char **argv)
                     if (px >= 50.0f && px <= 1230.0f) {
                         if (py >= 140.0f && py <= 218.0f) {
                             kernel_settings_sel = 0;
-                            cycle_renderer(1);
+                            if (is_siglus) cycle_siglus_renderer(1);
+                            else cycle_renderer(1);
                             cooldown = now + 180;
                             continue;
                         }
-                        if (py >= 232.0f && py <= 310.0f) {
+                        if (is_krkr && py >= 232.0f && py <= 310.0f) {
                             kernel_settings_sel = 1;
                             toggle_fps();
                             cooldown = now + 180;
@@ -791,6 +833,25 @@ static int RunFrontend(int argc, char **argv)
                          "核内实际参数: -fps=" + std::string(g_vnrun_cfg.krkr_fps ? "1" : "0") +
                              " -render=" + g_vnrun_cfg.krkr_renderer,
                          50.0f, 384.0f, SDL_Color{150, 162, 185, 255});
+            } else if (is_siglus) {
+                DrawText(renderer, font_sub, "修改即时保存到 sdmc:/switch/vnrun/vnrun.ini，启动时以 -render=... 传给 siglus",
+                         50.0f, 56.0f, SDL_Color{150, 162, 185, 255});
+                const float row_y = 140.0f;
+                const float row_h = 78.0f;
+                SDL_FRect card0{50.0f, row_y, 1180.0f, row_h};
+                SDL_SetRenderDrawColor(renderer, 58, 115, 215, 255);
+                SDL_RenderFillRect(renderer, &card0);
+                DrawText(renderer, font_item, "渲染模式", 74.0f, row_y + 24.0f,
+                         SDL_Color{255, 255, 255, 255});
+                DrawText(renderer, font_item, kSiglusRendererOptions[siglus_renderer_idx].label, 760.0f,
+                         row_y + 24.0f, SDL_Color{255, 255, 255, 255});
+                DrawText(renderer, font_sub,
+                         std::string("说明: ") + kSiglusRendererOptions[siglus_renderer_idx].desc +
+                             "    （左 / 右 / A: 切换，点条目切换）",
+                         50.0f, 260.0f, SDL_Color{185, 198, 224, 255});
+                DrawText(renderer, font_sub,
+                         "核内实际参数: -render=" + NormalizeSiglusRenderer(g_vnrun_cfg.siglus_renderer),
+                         50.0f, 302.0f, SDL_Color{150, 162, 185, 255});
             } else {
                 DrawText(renderer, font_sub, "该内核目前没有可调节的设置项。", 74.0f, 150.0f,
                          SDL_Color{185, 198, 224, 255});
@@ -803,8 +864,9 @@ static int RunFrontend(int argc, char **argv)
             SDL_FRect kfooter{0, 650, 1280, 70};
             SDL_RenderFillRect(renderer, &kfooter);
             DrawText(renderer, font_sub,
-                     is_krkr ? "上 / 下: 选择  左 / 右 / A: 切换（点条目也可）  B: 返回设置   +: 退出"
-                             : "B: 返回设置    +: 退出",
+                     (is_krkr || is_siglus)
+                         ? "上 / 下: 选择  左 / 右 / A: 切换（点条目也可）  B: 返回设置   +: 退出"
+                         : "B: 返回设置    +: 退出",
                      50.0f, 668.0f, SDL_Color{185, 198, 224, 255});
             SDL_RenderPresent(renderer);
             SDL_Delay(16);
@@ -848,11 +910,13 @@ static int RunFrontend(int argc, char **argv)
                 kernel_settings_sel = 0;
                 if (kernel_settings_id == "krkr")
                     renderer_idx = RendererOptIndexOf(g_vnrun_cfg.krkr_renderer);
+                if (kernel_settings_id == "siglus")
+                    siglus_renderer_idx = SiglusRendererOptIndexOf(g_vnrun_cfg.siglus_renderer);
                 page = LauncherPage::KernelSettings;
                 continue;
             }
             DrawText(renderer, font_title, "设置 / 内核状态", 50.0f, 22.0f, SDL_Color{240, 244, 255, 255});
-            DrawText(renderer, font_sub, "选择内核条目进入设置（krkr: FPS 开关 / 后端渲染模式）",
+            DrawText(renderer, font_sub, "选择内核条目进入设置（krkr: FPS 开关 / 后端渲染模式；siglus: 渲染模式）",
                      50.0f, 56.0f, SDL_Color{150, 162, 185, 255});
             const float row_y0 = 110.0f, row_h = 78.0f;
             for (int i = 0; i < kKernelCount; ++i) {
@@ -875,6 +939,10 @@ static int RunFrontend(int argc, char **argv)
                     DrawText(renderer, font_sub,
                              "渲染: " + std::string(kRendererOptions[renderer_idx].label) +
                                  "   FPS: " + (g_vnrun_cfg.krkr_fps ? "开" : "关"),
+                             760.0f, y + 20.0f, SDL_Color{200, 220, 255, 255});
+                } else if (std::string(k->id) == "siglus") {
+                    DrawText(renderer, font_sub,
+                             "渲染: " + std::string(kSiglusRendererOptions[siglus_renderer_idx].label),
                              760.0f, y + 20.0f, SDL_Color{200, 220, 255, 255});
                 }
             }

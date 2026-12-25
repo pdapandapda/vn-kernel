@@ -86,3 +86,47 @@ void siglus_gpu_begin_pass(int32_t target, const float* clear_color, bool clear_
 void siglus_gpu_clear_stencil(uint8_t value);
 void siglus_gpu_draw(const SiglusGpuDraw* draw);
 void siglus_gpu_end_frame(bool present);
+
+/* Backend selection.  main.c parses `-render=deko3d|vulkan` and calls
+ * siglus_gpu_select_backend() before siglus_gpu_init().  Both backends are
+ * compiled into the same NRO; the public siglus_gpu_* entry points below are
+ * dispatched by gpu_dispatch.c. */
+typedef enum SiglusGpuBackend {
+    SiglusGpuBackend_Deko3d = 0,
+    SiglusGpuBackend_Vulkan = 1,
+} SiglusGpuBackend;
+
+void siglus_gpu_select_backend(SiglusGpuBackend backend);
+SiglusGpuBackend siglus_gpu_selected_backend(void);
+
+/* deko3d implementation (gpu.c). */
+void siglus_dk_init(void);
+void siglus_dk_exit(void);
+uint32_t siglus_dk_display_width(void);
+uint32_t siglus_dk_display_height(void);
+uint32_t siglus_dk_program(const char* name);
+int32_t siglus_dk_texture_create(uint32_t width, uint32_t height, uint32_t mip_levels, uint32_t flags);
+void siglus_dk_texture_upload(int32_t id, uint32_t level, const uint8_t* rgba, uint32_t width, uint32_t height);
+void siglus_dk_texture_destroy(int32_t id);
+bool siglus_dk_texture_read(int32_t id, uint8_t* rgba);
+bool siglus_dk_begin_frame(void);
+void siglus_dk_begin_pass(int32_t target, const float* clear_color, bool clear_depth, int32_t clear_stencil);
+void siglus_dk_clear_stencil(uint8_t value);
+void siglus_dk_draw(const SiglusGpuDraw* draw);
+void siglus_dk_end_frame(bool present);
+
+/* Vulkan/NVK implementation (gpu_vk.c). */
+void siglus_vk_init(void);
+void siglus_vk_exit(void);
+uint32_t siglus_vk_display_width(void);
+uint32_t siglus_vk_display_height(void);
+uint32_t siglus_vk_program(const char* name);
+int32_t siglus_vk_texture_create(uint32_t width, uint32_t height, uint32_t mip_levels, uint32_t flags);
+void siglus_vk_texture_upload(int32_t id, uint32_t level, const uint8_t* rgba, uint32_t width, uint32_t height);
+void siglus_vk_texture_destroy(int32_t id);
+bool siglus_vk_texture_read(int32_t id, uint8_t* rgba);
+bool siglus_vk_begin_frame(void);
+void siglus_vk_begin_pass(int32_t target, const float* clear_color, bool clear_depth, int32_t clear_stencil);
+void siglus_vk_clear_stencil(uint8_t value);
+void siglus_vk_draw(const SiglusGpuDraw* draw);
+void siglus_vk_end_frame(bool present);

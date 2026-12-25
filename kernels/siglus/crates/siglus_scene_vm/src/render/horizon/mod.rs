@@ -874,7 +874,7 @@ impl Renderer {
             draw
         };
         gpu::begin_pass(Some(&target.output), Some([0.0; 4]), true);
-        for item in plan_emote_draws(packet) {
+        for item in plan_emote_draws(packet).iter() {
             let Some(texture) = resolve(item.texture) else {
                 continue;
             };

@@ -81,6 +81,7 @@ pub struct SwitchHost {
     consumed_compatibility_keys: u32,
     pointer: Option<(f64, f64)>,
     pointer_left_down: bool,
+    pointer_right_down: bool,
     touch_active: bool,
 }
 
@@ -128,6 +129,7 @@ impl SwitchHost {
             consumed_compatibility_keys: 0,
             pointer: None,
             pointer_left_down: false,
+            pointer_right_down: false,
             touch_active: false,
         })
     }
@@ -173,6 +175,10 @@ impl SwitchHost {
             self.host.mouse_up(VmMouseButton::Left);
             self.pointer_left_down = false;
         }
+        if self.pointer_right_down {
+            self.host.mouse_up(VmMouseButton::Right);
+            self.pointer_right_down = false;
+        }
         self.leave_pointer_mode();
         let [sx, sy, sw, sh] = self.host.renderer_mut().screen_viewport();
         let (logical_w, logical_h) = self.host.renderer_mut().logical_size();
@@ -184,12 +190,30 @@ impl SwitchHost {
     }
 
     fn leave_pointer_mode(&mut self) {
+        if self.pointer.is_some() {
+            eprintln!("[siglus][pointer] leave pointer mode");
+        }
+        if self.pointer_right_down {
+            self.host.mouse_up(VmMouseButton::Right);
+            self.pointer_right_down = false;
+        }
         self.pointer = None;
         self.host.controller_cursor(false);
     }
 
     pub fn move_pointer(&mut self, x: i32, y: i32, seconds: f64) {
-        if self.touch_active || (x == 0 && y == 0) || seconds <= 0.0 {
+        if self.touch_active {
+            #[cfg(target_os = "horizon")]
+            {
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static LOGGED: AtomicBool = AtomicBool::new(false);
+                if !LOGGED.swap(true, Ordering::Relaxed) {
+                    eprintln!("[siglus][pointer] ignored: touch_active still true");
+                }
+            }
+            return;
+        }
+        if (x == 0 && y == 0) || seconds <= 0.0 {
             return;
         }
 
@@ -201,12 +225,19 @@ impl SwitchHost {
             .filter(|&(px, py)| current == Some((px.round() as i32, py.round() as i32)))
             .or_else(|| current.map(|(px, py)| (f64::from(px), f64::from(py))))
             .unwrap_or((f64::from(width) / 2.0, f64::from(height) / 2.0));
+        let first_activation = self.pointer.is_none();
         // A fully tilted stick travels one logical screen height per second.
         let distance = f64::from(height) * seconds / 32768.0;
         let px = (px + f64::from(x) * distance).clamp(0.0, f64::from(width - 1));
         let py = (py - f64::from(y) * distance).clamp(0.0, f64::from(height - 1));
         self.pointer = Some((px, py));
         self.host.controller_cursor(true);
+        if first_activation {
+            eprintln!(
+                "[siglus][pointer] stick cursor mode on at ({:.0},{:.0}) stick=({},{})",
+                px, py, x, y
+            );
+        }
         if current != Some((px.round() as i32, py.round() as i32)) {
             self.host.mouse_move(px, py);
         }
@@ -254,6 +285,13 @@ impl SwitchHost {
                     self.host.mouse_down(VmMouseButton::Left);
                     self.pointer_left_down = true;
                     true
+                } else if button == 1 && self.pointer.is_some() {
+                    // In stick-cursor mode B is the mouse right button
+                    // (right-click opens the system menu / hides the
+                    // message window) instead of a plain Escape key.
+                    self.host.mouse_down(VmMouseButton::Right);
+                    self.pointer_right_down = true;
+                    true
                 } else {
                     self.host.controller_key_down(key)
                 };
@@ -264,6 +302,9 @@ impl SwitchHost {
                 if button == 0 && self.pointer_left_down {
                     self.host.mouse_up(VmMouseButton::Left);
                     self.pointer_left_down = false;
+                } else if button == 1 && self.pointer_right_down {
+                    self.host.mouse_up(VmMouseButton::Right);
+                    self.pointer_right_down = false;
                 } else if self.consumed_compatibility_keys & logical_bit == 0 {
                     self.host.key_up(key);
                 }
@@ -374,5 +415,30 @@ pub unsafe extern "C" fn siglus_switch_engine_destroy(host: *mut SwitchHost) {
         let last = host.global_fingerprint;
         host.host.persist_global_if_changed(Some(last));
         drop(host);
+    }
+}
+
+/// Stop the Horizon background prefetch thread before libnx tears down
+/// fsdev on exit (an active SD read during __appExit can fail the exit).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn siglus_switch_engine_stop_prefetch() {
+    #[cfg(target_os = "horizon")]
+    crate::resource::stop_horizon_prefetch();
+}
+
+/// Wait (bounded) for detached voice/movie decode workers to finish before
+/// libnx tears down fsdev on exit.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn siglus_switch_engine_wait_workers() {
+    #[cfg(target_os = "horizon")]
+    {
+        let left = crate::audio::sfx_engine::wait_koe_workers(1500);
+        if left > 0 {
+            eprintln!("[siglus][exit] koe workers still running: {}", left);
+        }
+        let left = crate::movie::wait_movie_workers(1500);
+        if left > 0 {
+            eprintln!("[siglus][exit] movie workers still running: {}", left);
+        }
     }
 }

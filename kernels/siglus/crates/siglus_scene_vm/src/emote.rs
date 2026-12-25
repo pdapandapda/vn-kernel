@@ -54,6 +54,9 @@ pub struct EmoteRenderPacket {
     pub rep_y: f32,
     pub scene: Arc<EmoteStaticScene>,
     pub textures: Arc<HashMap<u32, EmoteDecodedTexture>>,
+    /// Lazily built draw list shared by renderer and CPU hit test.
+    pub(crate) planned_draws:
+        Arc<std::sync::OnceLock<Arc<Vec<crate::render_plan::emote::EmoteDraw>>>>,
 }
 
 impl EmoteRenderPacket {
@@ -207,6 +210,7 @@ impl SiglusEmoteRuntime {
             rep_y: rep_y as f32,
             scene: Arc::new(self.runtime.scene().clone()),
             textures: self.decoded_textures.clone(),
+            planned_draws: Arc::new(std::sync::OnceLock::new()),
         })
     }
 

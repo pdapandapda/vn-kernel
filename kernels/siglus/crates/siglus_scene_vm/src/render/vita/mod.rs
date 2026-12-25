@@ -1257,7 +1257,7 @@ impl Renderer {
         };
         self.gpu.begin_scene(Some(&target.output));
         self.solid(viewport, [0.0; 4], Blend::Replace, Stencil::Off);
-        for draw in &draws {
+        for draw in draws.iter() {
             let Some(target) = self.emotes.get(&packet.render_id) else {
                 return;
             };

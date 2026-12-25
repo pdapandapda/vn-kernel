@@ -59,6 +59,456 @@ pub(crate) fn wasm_path_is_dir(path: &Path) -> bool {
         .is_empty()
 }
 
+#[cfg(target_os = "horizon")]
+mod horizon_fs_cache {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    static PATH_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    static DIR_CACHE: OnceLock<Mutex<HashMap<String, Arc<HashMap<String, String>>>>> =
+        OnceLock::new();
+    static BYTE_CACHE: OnceLock<Mutex<(usize, HashMap<String, Arc<Vec<u8>>>, Vec<String>)>> =
+        OnceLock::new();
+    const BYTE_CACHE_LIMIT: usize = 192 * 1024 * 1024;
+    const BYTE_CACHE_MAX_FILE: usize = 16 * 1024 * 1024;
+
+    fn normalize(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    fn scan_dir(parent: &str) -> Option<Arc<HashMap<String, String>>> {
+        let t0 = crate::platform_time::Instant::now();
+        let mut entries = HashMap::new();
+        match std::fs::read_dir(parent) {
+            Ok(rd) => {
+                for entry in rd.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    entries.insert(name.to_ascii_lowercase(), name);
+                }
+            }
+            Err(_) => return None,
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if ms >= 50.0 {
+            eprintln!(
+                "[siglus][io] dir-index {:?} entries={} {:.1}ms",
+                parent,
+                entries.len(),
+                ms
+            );
+        }
+        Some(Arc::new(entries))
+    }
+
+    fn dir_entries(parent: &str, refresh: bool) -> Option<Arc<HashMap<String, String>>> {
+        let cache = DIR_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if !refresh {
+            if let Ok(guard) = cache.lock() {
+                if let Some(entries) = guard.get(parent) {
+                    return Some(entries.clone());
+                }
+            }
+        }
+        let entries = scan_dir(parent)?;
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(parent.to_string(), entries.clone());
+        }
+        maybe_start_prewarm(parent, &entries);
+        Some(entries)
+    }
+
+    fn is_asset_dir(parent: &str) -> bool {
+        let lower = parent.to_ascii_lowercase();
+        ["/g00", "/g01", "/dat", "/bgm", "/se", "/voice", "/movie", "/mov", "/bgv"]
+            .iter()
+            .any(|d| lower.contains(d))
+    }
+
+    /// Horizon path resolution with a persistent per-directory case-folded
+    /// index and positive resolution cache. The FAT SD card directory scan is
+    /// slow (hundreds of ms for g00 with thousands of files), so every lookup
+    /// must not re-enumerate it.
+    pub fn resolve(path: &Path) -> Option<PathBuf> {
+        let normalized = normalize(path);
+        let path_cache = PATH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = path_cache.lock() {
+            if let Some(hit) = guard.get(&normalized) {
+                return Some(PathBuf::from(hit));
+            }
+        }
+        let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+        let mut resolved = String::new();
+        let mut start = 0usize;
+        if normalized.starts_with('/') {
+            resolved.push('/');
+        } else if let Some(first) = segments.first() {
+            if first.ends_with(':') {
+                resolved.push_str(first);
+                resolved.push('/');
+                start = 1;
+            }
+        }
+        let mut ok = true;
+        for (idx, seg) in segments[start..].iter().enumerate() {
+            let last = start + idx == segments.len() - 1;
+            let parent = if resolved.is_empty() {
+                ".".to_string()
+            } else {
+                resolved.clone()
+            };
+            let folded = seg.to_ascii_lowercase();
+            let mut actual = dir_entries(&parent, false)
+                .and_then(|entries| entries.get(&folded).cloned());
+            if actual.is_none() && last && !is_asset_dir(&parent) {
+                // Mutable directories (save/config dirs) can gain files while
+                // the game runs; refresh once on a miss so newly created saves
+                // become visible.
+                actual = dir_entries(&parent, true)
+                    .and_then(|entries| entries.get(&folded).cloned());
+            }
+            let Some(actual) = actual else {
+                ok = false;
+                break;
+            };
+            if resolved.is_empty() {
+                resolved.push_str(&actual);
+            } else if resolved.ends_with('/') {
+                resolved.push_str(&actual);
+            } else {
+                resolved.push('/');
+                resolved.push_str(&actual);
+            }
+        }
+        if ok {
+            if let Ok(mut guard) = path_cache.lock() {
+                guard.insert(normalized, resolved.clone());
+            }
+            Some(PathBuf::from(resolved))
+        } else {
+            None
+        }
+    }
+
+    pub fn cache_get(path: &str) -> Option<Vec<u8>> {
+        let cache = BYTE_CACHE.get_or_init(|| Mutex::new((0, HashMap::new(), Vec::new())));
+        let guard = cache.lock().ok()?;
+        guard.1.get(path).map(|bytes| bytes.as_ref().clone())
+    }
+
+    fn cache_contains(path: &str) -> bool {
+        let cache = BYTE_CACHE.get_or_init(|| Mutex::new((0, HashMap::new(), Vec::new())));
+        match cache.lock() {
+            Ok(guard) => guard.1.contains_key(path),
+            Err(_) => false,
+        }
+    }
+
+    pub fn cache_put(path: String, bytes: &[u8]) {
+        if bytes.len() > BYTE_CACHE_MAX_FILE {
+            return;
+        }
+        let cache = BYTE_CACHE.get_or_init(|| Mutex::new((0, HashMap::new(), Vec::new())));
+        let Ok(mut guard) = cache.lock() else {
+            return;
+        };
+        if guard.1.contains_key(&path) {
+            return;
+        }
+        while guard.0 + bytes.len() > BYTE_CACHE_LIMIT {
+            let Some(oldest) = guard.2.first().cloned() else {
+                break;
+            };
+            guard.2.remove(0);
+            if let Some(removed) = guard.1.remove(&oldest) {
+                guard.0 = guard.0.saturating_sub(removed.len());
+            }
+        }
+        guard.0 += bytes.len();
+        guard.2.push(path.clone());
+        guard.1.insert(path, Arc::new(bytes.to_vec()));
+    }
+
+    static PREFETCH_TX: OnceLock<Sender<(String, Vec<String>)>> = OnceLock::new();
+    static PREFETCH_QUEUED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    static PREFETCH_STOP: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static PREFETCH_HANDLE: OnceLock<Mutex<Option<std::thread::JoinHandle<()>>>> =
+        OnceLock::new();
+    static PREWARM_STARTED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+    static LAST_MAIN_IO_MS: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+
+    fn now_ms() -> u64 {
+        EPOCH
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64
+    }
+
+    /// Main-thread single-file reads are 3x slower while the prefetch worker
+    /// hammers the SD card, so the worker yields whenever the main thread has
+    /// performed I/O recently and only fills idle gaps.
+    pub fn note_main_io() {
+        LAST_MAIN_IO_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn main_io_recent() -> bool {
+        let last = LAST_MAIN_IO_MS.load(std::sync::atomic::Ordering::Relaxed);
+        now_ms().saturating_sub(last) < 150
+    }
+
+    fn read_capped(path: &str, cap: usize) -> Option<Vec<u8>> {
+        let mut file = fs::File::open(path).ok()?;
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 64 * 1024];
+        loop {
+            match file.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => {
+                    bytes.extend_from_slice(&chunk[..count]);
+                    if bytes.len() > cap {
+                        return None;
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+        Some(bytes)
+    }
+
+    /// Split a numbered asset path such as `.../g00/_moji_SE48_0148.g00` or
+    /// `.../g00/_system_save_page05.g00` into
+    /// `(family_key, parent_dir, prefix, extension)`.
+    fn numbered_family(path: &str) -> Option<(String, String, String, String)> {
+        let (parent, file) = path.rsplit_once('/')?;
+        if !parent.to_ascii_lowercase().ends_with("/g00") {
+            return None;
+        }
+        let lower = file.to_ascii_lowercase();
+        let ext_at = lower.rfind('.').unwrap_or(lower.len());
+        let stem = &lower[..ext_at];
+        let ext = &lower[ext_at..];
+        let digits = stem.len() - stem.bytes().rev().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 || digits == stem.len() {
+            return None;
+        }
+        let prefix = &stem[..digits];
+        // Only engine asset families (leading underscore) are prefetched as a
+        // group; game images like CG_HN30_0101 would drag in unrelated large
+        // files.
+        if !prefix.starts_with('_') {
+            return None;
+        }
+        let family = format!("{}/{}{}", parent, prefix, ext);
+        Some((family, parent.to_string(), prefix.to_string(), ext.to_string()))
+    }
+
+    fn wait_loop_once() -> bool {
+        loop {
+            if PREFETCH_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                return false;
+            }
+            if !main_io_recent() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn prefetch_worker(rx: Receiver<(String, Vec<String>)>) {
+        loop {
+            if PREFETCH_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            let (family, pages) = match rx.recv_timeout(std::time::Duration::from_millis(20)) {
+                Ok(task) => task,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            let t0 = crate::platform_time::Instant::now();
+            let mut loaded = 0usize;
+            let mut skipped = 0usize;
+            let prewarm = family.starts_with("prewarm");
+            // Prewarm avoids swallowing big title/background images; family
+            // prefetch is mostly small glyph pages.
+            let cap = if prewarm { 2 * 1024 * 1024 } else { BYTE_CACHE_MAX_FILE };
+            for key in pages {
+                if PREFETCH_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                if cache_contains(&key) {
+                    continue;
+                }
+                if !wait_loop_once() {
+                    break;
+                }
+                match read_capped(&key, cap) {
+                    Some(bytes) => {
+                        cache_put(key, &bytes);
+                        loaded += 1;
+                    }
+                    None => skipped += 1,
+                }
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            eprintln!(
+                "[siglus][io] prefetch family={} loaded={} skipped={} {:.0}ms",
+                family, loaded, skipped, ms
+            );
+        }
+    }
+
+    /// Stop the worker and join it; called before libnx tears down fsdev on
+    /// exit so no background SD access survives into the next chainloaded NRO.
+    pub fn stop_prefetch() {
+        PREFETCH_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+        let handle = PREFETCH_HANDLE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+
+    fn prefetch_sender() -> &'static Sender<(String, Vec<String>)> {
+        PREFETCH_TX.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<(String, Vec<String>)>();
+            let handle = std::thread::Builder::new()
+                .name("siglus-prefetch".to_string())
+                .spawn(move || prefetch_worker(rx))
+                .ok();
+            if let Ok(mut guard) = PREFETCH_HANDLE.get_or_init(|| Mutex::new(None)).lock() {
+                *guard = handle;
+            }
+            tx
+        })
+    }
+
+    /// Opening a file from the FAT SD card costs 30-100ms because of the
+    /// directory entry lookup in the 7000-entry g00 directory, while reading
+    /// the bytes is only a few ms.  Two background strategies keep the main
+    /// thread off that path:
+    /// - family prefetch: when one numbered engine asset is touched (glyph
+    ///   pages, `_sys_00base`-style UI pages), queue its sibling pages;
+    /// - boot prewarm: once the g00 index exists, read the `_`-prefixed engine
+    ///   UI/system images (save/load/config/menu scenes) during idle gaps so
+    ///   opening those screens does not stall on 30+ cold opens.
+    pub fn maybe_prefetch(path: &Path) {
+        if PREFETCH_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let path_s = path.to_string_lossy().to_string();
+        let Some((family, parent, prefix, ext)) = numbered_family(&path_s) else {
+            return;
+        };
+        let queued = PREFETCH_QUEUED.get_or_init(|| Mutex::new(HashSet::new()));
+        {
+            let Ok(mut guard) = queued.lock() else {
+                return;
+            };
+            if !guard.insert(family.clone()) {
+                return;
+            }
+        }
+        let Some(entries) = dir_entries(&parent, false) else {
+            return;
+        };
+        let mut numbered = Vec::new();
+        for name in entries.values() {
+            let lower = name.to_ascii_lowercase();
+            if !lower.starts_with(&prefix) || !lower.ends_with(&ext) {
+                continue;
+            }
+            let mid = &lower[prefix.len()..lower.len() - ext.len()];
+            if mid.is_empty() || !mid.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(idx) = mid.parse::<u64>() {
+                numbered.push((idx, format!("{}/{}", parent, name)));
+            }
+        }
+        if numbered.len() > 400 {
+            return;
+        }
+        numbered.sort_by_key(|(idx, _)| *idx);
+        let pages: Vec<String> = numbered.into_iter().map(|(_, key)| key).collect();
+        let count = pages.len();
+        if count > 1 {
+            eprintln!(
+                "[siglus][io] prefetch start family={} pages={}",
+                family, count
+            );
+            let tx = prefetch_sender();
+            let _ = tx.send((family, pages));
+        }
+    }
+
+    /// Called once after the g00 directory index is built.  Queues the
+    /// engine-owned `_`-prefixed UI/system assets, prioritising the system
+    /// menu and save/load screens that are otherwise built from dozens of
+    /// cold opens in a single VM script burst.
+    pub fn maybe_start_prewarm(parent: &str, entries: &Arc<HashMap<String, String>>) {
+        if PREFETCH_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if !parent.to_ascii_lowercase().ends_with("/g00") {
+            return;
+        }
+        if PREWARM_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let mut high = Vec::new();
+        let mut low = Vec::new();
+        for name in entries.values() {
+            let lower = name.to_ascii_lowercase();
+            if !lower.starts_with('_') || lower.starts_with("_moji_") {
+                continue;
+            }
+            let key = format!("{}/{}", parent, name);
+            if lower.starts_with("_sys_")
+                || lower.starts_with("_system_save")
+                || lower.starts_with("_system_load")
+                || lower.starts_with("_system_config")
+                || lower.starts_with("_system_men")
+                || lower.starts_with("_system_adv")
+                || lower.starts_with("_system_bubbles")
+                || lower.starts_with("_system_messagewindow")
+            {
+                high.push(key);
+            } else {
+                low.push(key);
+            }
+        }
+        high.sort();
+        low.sort();
+        let total = high.len() + low.len();
+        if total == 0 {
+            return;
+        }
+        eprintln!(
+            "[siglus][io] prewarm queue files={} (priority={} other={})",
+            total,
+            high.len(),
+            low.len()
+        );
+        high.extend(low);
+        let tx = prefetch_sender();
+        let _ = tx.send(("prewarm:_system".to_string(), high));
+    }
+}
+
+#[cfg(target_os = "horizon")]
+pub fn stop_horizon_prefetch() {
+    horizon_fs_cache::stop_prefetch();
+}
+
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub fn read_file_bytes(path: &Path) -> Result<Vec<u8>> {
     crate::wasm_vfs::WasmDirectoryVfs::new().read_all(&path_to_wasm_vfs(path))
@@ -66,13 +516,23 @@ pub fn read_file_bytes(path: &Path) -> Result<Vec<u8>> {
 
 #[cfg(target_os = "horizon")]
 pub fn read_file_bytes(path: &Path) -> Result<Vec<u8>> {
-    let Some(resolved) = resolve_windows_case_insensitive_file(path)? else {
+    let t_total = crate::platform_time::Instant::now();
+    let Some(resolved) = horizon_fs_cache::resolve(path) else {
         bail!("file not found: {}", path.display());
     };
+    let key = resolved.to_string_lossy().to_string();
+    if let Some(cached) = horizon_fs_cache::cache_get(&key) {
+        return Ok(cached);
+    }
+    horizon_fs_cache::note_main_io();
+    horizon_fs_cache::maybe_prefetch(&resolved);
+    let t_open = crate::platform_time::Instant::now();
     // std::fs::read preallocates from metadata().len(). fsdev currently
     // reports an invalid size through the custom Horizon std target, turning
     // even a small key.toml into a bogus OOM. Read incrementally instead.
     let mut file = fs::File::open(&resolved)?;
+    let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+    let t_read = crate::platform_time::Instant::now();
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 64 * 1024];
     loop {
@@ -81,6 +541,16 @@ pub fn read_file_bytes(path: &Path) -> Result<Vec<u8>> {
             break;
         }
         bytes.extend_from_slice(&chunk[..count]);
+    }
+    let read_ms = t_read.elapsed().as_secs_f64() * 1000.0;
+    horizon_fs_cache::note_main_io();
+    horizon_fs_cache::cache_put(key, &bytes);
+    let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+    if total_ms >= 50.0 {
+        eprintln!(
+            "[siglus][io] read {:?} bytes={} total={:.1}ms open={:.1}ms read={:.1}ms",
+            resolved, bytes.len(), total_ms, open_ms, read_ms
+        );
     }
     Ok(bytes)
 }
@@ -437,7 +907,15 @@ pub(crate) fn resolve_windows_case_insensitive_path(path: &Path) -> Result<Optio
         return Ok(None);
     }
 
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(target_os = "horizon")]
+    {
+        return Ok(horizon_fs_cache::resolve(path));
+    }
+
+    #[cfg(all(
+        not(target_os = "horizon"),
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ))]
     {
         if path.exists() {
             return Ok(Some(path.to_path_buf()));
@@ -495,7 +973,7 @@ pub(crate) fn resolve_windows_case_insensitive_file(path: &Path) -> Result<Optio
     // desktop targets retain the case-insensitive directory resolver below.
     #[cfg(target_os = "horizon")]
     {
-        return Ok(std::fs::File::open(path).ok().map(|_| path.to_path_buf()));
+        return Ok(horizon_fs_cache::resolve(path));
     }
 
     #[cfg(all(

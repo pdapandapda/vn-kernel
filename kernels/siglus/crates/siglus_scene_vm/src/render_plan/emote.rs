@@ -3,6 +3,7 @@
 //! stencil masks that clip them) into the object's render target.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use eluna::{EmoteDrawFrameInfo, EmoteDrawPass, EmoteStaticScene, EmoteStaticSprite};
@@ -62,7 +63,20 @@ pub(crate) fn native_blend_index(blend_mode: u32) -> usize {
 }
 
 /// The draws that render `packet` into its object target, in order.
-pub(crate) fn plan_emote_draws(packet: &EmoteRenderPacket) -> Vec<EmoteDraw> {
+///
+/// The planned geometry is cached on the packet because both the GPU
+/// compositor and the CPU alpha hit test ask for it on the same frame; the
+/// old implementation rebuilt the whole scene twice per frame.
+pub(crate) fn plan_emote_draws(packet: &EmoteRenderPacket) -> Arc<Vec<EmoteDraw>> {
+    if let Some(draws) = packet.planned_draws.get() {
+        return draws.clone();
+    }
+    let draws = Arc::new(plan_emote_draws_uncached(packet));
+    let _ = packet.planned_draws.set(draws.clone());
+    draws
+}
+
+fn plan_emote_draws_uncached(packet: &EmoteRenderPacket) -> Vec<EmoteDraw> {
     let scene = packet.scene.as_ref();
     let visible: Vec<&EmoteStaticSprite> = scene
         .sprites
@@ -374,10 +388,27 @@ pub(crate) fn emote_hit_test(packet: &EmoteRenderPacket, x: i32, y: i32) -> bool
         1.0 - 2.0 * (y as f32 + 0.5) / height as f32,
     ];
     let textures = &packet.textures;
-    plan_emote_draws(packet).iter().any(|draw| {
-        stencil_allows(draw, textures, clip_point)
+    let draws = plan_emote_draws(packet);
+    draws.iter().any(|draw| {
+        vertices_may_cover(&draw.vertices, clip_point)
+            && stencil_allows(draw, textures, clip_point)
             && coverage_at(&draw.texture, &draw.vertices, textures, clip_point)
     })
+}
+
+fn vertices_may_cover(vertices: &[EmoteVertex], point: [f32; 2]) -> bool {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for vertex in vertices {
+        let [x, y] = vertex.clip_position;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    point[0] >= min_x && point[0] <= max_x && point[1] >= min_y && point[1] <= max_y
 }
 
 fn stencil_allows(
@@ -429,6 +460,16 @@ fn coverage_at(
     clip_point: [f32; 2],
 ) -> bool {
     for tri in vertices.chunks_exact(3) {
+        let [ax, ay] = tri[0].clip_position;
+        let [bx, by] = tri[1].clip_position;
+        let [cx, cy] = tri[2].clip_position;
+        if clip_point[0] < ax.min(bx).min(cx)
+            || clip_point[0] > ax.max(bx).max(cx)
+            || clip_point[1] < ay.min(by).min(cy)
+            || clip_point[1] > ay.max(by).max(cy)
+        {
+            continue;
+        }
         let Some(weights) = barycentric(clip_point, tri[0].clip_position, tri[1].clip_position, tri[2].clip_position) else {
             continue;
         };

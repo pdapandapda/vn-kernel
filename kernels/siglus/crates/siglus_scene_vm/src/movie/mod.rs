@@ -8,10 +8,10 @@ use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{
-    Arc,
+    Arc, Mutex, OnceLock,
     mpsc::{self, Receiver, TryRecvError},
 };
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result, anyhow, bail};
 #[cfg(not(target_arch = "wasm32"))]
@@ -95,6 +95,51 @@ const WMV_STREAM_FRAME_KEEP: usize = 2;
 const WMV_STREAM_DECODE_LEAD_MS: usize = 750;
 #[cfg(target_os = "vita")]
 const WMV_STREAM_DECODE_LEAD_MS: usize = 150;
+
+static MOVIE_WORKERS: OnceLock<Mutex<Vec<JoinHandle<()>>>> = OnceLock::new();
+
+/// Spawn a movie decode/stream worker while keeping its join handle.  Horizon's
+/// libnewlib cannot detach threads, so every spawned thread must be joined
+/// before the NRO returns to the frontend (otherwise its thread object stays
+/// in the applet process).
+fn spawn_movie_worker(f: impl FnOnce() + Send + 'static) {
+    let handle = thread::spawn(f);
+    let slot = MOVIE_WORKERS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut list) = slot.lock() {
+        list.push(handle);
+    }
+}
+
+/// Join finished movie workers, waiting up to `timeout_ms` for the rest.
+/// Returns the number of workers still alive at the timeout.
+pub fn wait_movie_workers(timeout_ms: u64) -> usize {
+    let Some(slot) = MOVIE_WORKERS.get() else {
+        return 0;
+    };
+    let start = std::time::Instant::now();
+    loop {
+        let mut remaining = 0usize;
+        if let Ok(mut list) = slot.lock() {
+            let mut i = 0;
+            while i < list.len() {
+                if list[i].is_finished() {
+                    let handle = list.remove(i);
+                    let _ = handle.join();
+                } else {
+                    remaining += 1;
+                    i += 1;
+                }
+            }
+        }
+        if remaining == 0 {
+            return 0;
+        }
+        if start.elapsed().as_millis() as u64 >= timeout_ms {
+            return remaining;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
 
 /// Movie decoding runs below the game thread on PS Vita: with several
 /// 1080p OMV streams (GameData's title menu) the decoders took cores the
@@ -761,7 +806,7 @@ impl MovieManager {
             {
                 let (tx, rx) = mpsc::channel();
                 let worker_path = path.clone();
-                thread::spawn(move || {
+                spawn_movie_worker(move || {
                     lower_worker_thread_priority();
                     let result =
                         decode_asset_for_path(&worker_path).map_err(|e| format!("{:#}", e));
@@ -1008,7 +1053,7 @@ impl MovieManager {
             let cancel = Arc::new(AtomicBool::new(false));
             let worker_cancel = cancel.clone();
             let worker_path = path.to_path_buf();
-            thread::spawn(move || {
+            spawn_movie_worker(move || {
                 lower_worker_thread_priority();
                 let result = decode_mpeg2_audio_for_path(&worker_path, worker_cancel.as_ref())
                     .map_err(|err| format!("{:#}", err));
@@ -1199,7 +1244,7 @@ impl MovieManager {
             let cancel = Arc::new(AtomicBool::new(false));
             let worker_cancel = cancel.clone();
             let worker_path = path.to_path_buf();
-            thread::spawn(move || {
+            spawn_movie_worker(move || {
                 lower_worker_thread_priority();
                 let result = decode_wmv_audio_for_path(&worker_path, worker_cancel.as_ref())
                     .map_err(|err| format!("{:#}", err));
@@ -1666,7 +1711,7 @@ fn spawn_mpeg2_stream_state(
     ));
     let worker_request_frames = request_frames.clone();
     let video_path = path.clone();
-    thread::spawn(move || {
+    spawn_movie_worker(move || {
         lower_worker_thread_priority();
         let result = stream_mpeg2_video_worker(
             video_path.as_path(),
@@ -2301,7 +2346,7 @@ fn spawn_wmv_stream_state(
     ));
     let worker_request_ms = request_ms.clone();
     let worker_path = path.clone();
-    thread::spawn(move || {
+    spawn_movie_worker(move || {
         lower_worker_thread_priority();
         let result = stream_wmv_video_worker(worker_path.as_path(), tx.clone(), worker_request_ms);
         if let Err(err) = result {
@@ -2578,7 +2623,7 @@ fn spawn_omv_stream_state(path: PathBuf) -> Result<OmvStreamState> {
     let (tx, rx) = mpsc::sync_channel(OMV_STREAM_CHANNEL_CAPACITY);
     let request_frame = Arc::new(AtomicUsize::new(0));
     let worker_request_frame = request_frame.clone();
-    thread::spawn(move || {
+    spawn_movie_worker(move || {
         lower_worker_thread_priority();
         let result = stream_omv_video_worker(path.as_path(), tx.clone(), worker_request_frame);
         if let Err(err) = result {

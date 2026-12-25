@@ -472,7 +472,7 @@ pub struct CommandContext {
     /// capacity avoids allocating a new HashSet every frame while storing only
     /// compact backend ids rather than cloned Sprite payloads.
     render_object_keys_scratch: HashSet<(LayerId, SpriteId)>,
-    mouse_cursor_cache: HashMap<(i64, String), MouseCursorRuntime>,
+    mouse_cursor_cache: HashMap<(i64, String), Option<MouseCursorRuntime>>,
     #[cfg(target_os = "horizon")]
     pub(crate) controller_cursor_visible: bool,
     #[cfg(target_os = "horizon")]
@@ -2021,12 +2021,27 @@ impl CommandContext {
     fn load_mouse_cursor_runtime(&mut self, cursor_no: i64) -> Option<&MouseCursorRuntime> {
         let append_dir = self.images.current_append_dir().to_string();
         let key = (cursor_no, append_dir);
-        if !self.mouse_cursor_cache.contains_key(&key)
-            && let Some(loaded) = self.load_mouse_cursor_runtime_uncached(cursor_no)
-        {
+        if !self.mouse_cursor_cache.contains_key(&key) {
+            let loaded = self.load_mouse_cursor_runtime_uncached(cursor_no);
+            #[cfg(target_os = "horizon")]
+            {
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static LOGGED: AtomicBool = AtomicBool::new(false);
+                if !LOGGED.swap(true, Ordering::Relaxed) {
+                    eprintln!(
+                        "[siglus][cursor] custom cursor no={} loaded={}",
+                        cursor_no,
+                        loaded.is_some()
+                    );
+                }
+            }
+            // Cache negative results too: otherwise a missing cursor file made
+            // every frame rescan the SD card while the pointer was visible.
             self.mouse_cursor_cache.insert(key.clone(), loaded);
         }
-        self.mouse_cursor_cache.get(&key)
+        self.mouse_cursor_cache
+            .get(&key)
+            .and_then(|entry| entry.as_ref())
     }
 
     fn load_mouse_cursor_runtime_uncached(&mut self, cursor_no: i64) -> Option<MouseCursorRuntime> {
@@ -2121,10 +2136,42 @@ impl CommandContext {
     }
 
     fn append_mouse_cursor_sprite(&mut self, list: &mut Vec<RenderSprite>) {
+        #[cfg(target_os = "horizon")]
+        {
+            use std::sync::atomic::{AtomicU8, Ordering};
+            static LAST: AtomicU8 = AtomicU8::new(255);
+            let state = (self.globals.script.cursor_runtime_visible as u8)
+                | ((self.globals.script.cursor_disp_off as u8) << 1)
+                | ((self.input.has_mouse_position() as u8) << 2)
+                | ((self.controller_cursor_visible as u8) << 3);
+            if LAST.swap(state, Ordering::Relaxed) != state {
+                eprintln!(
+                    "[siglus][cursor] state=0x{:x} runtime_visible={} disp_off={} mouse_pos={} controller_cursor={}",
+                    state,
+                    self.globals.script.cursor_runtime_visible,
+                    self.globals.script.cursor_disp_off,
+                    self.input.has_mouse_position(),
+                    self.controller_cursor_visible
+                );
+            }
+        }
+        // Horizon: only the controller-driven pointer shows a cursor. Touch
+        // input cancels pointer mode (leave_pointer_mode) and must hide it.
+        #[cfg(target_os = "horizon")]
+        if !self.controller_cursor_visible {
+            return;
+        }
         if !self.globals.script.cursor_runtime_visible || self.globals.script.cursor_disp_off {
             return;
         }
         if !self.input.has_mouse_position() {
+            #[cfg(target_os = "horizon")]
+            if self.controller_cursor_visible {
+                // fall through to draw the controller fallback arrow
+            } else {
+                return;
+            }
+            #[cfg(not(target_os = "horizon"))]
             return;
         }
         let cursor_no = self.globals.script.cursor_no;
@@ -2133,6 +2180,9 @@ impl CommandContext {
             let Some(cursor) = self.load_mouse_cursor_runtime(cursor_no) else {
                 #[cfg(target_os = "horizon")]
                 if self.controller_cursor_visible {
+                    // The game's custom cursor file is usually absent on the
+                    // Switch port (mouse_cursor no=0 loaded=false), so draw
+                    // the controller fallback arrow while pointer mode is on.
                     self.append_controller_cursor(list);
                 }
                 return;
@@ -2175,40 +2225,20 @@ impl CommandContext {
 
     #[cfg(target_os = "horizon")]
     fn append_controller_cursor(&mut self, list: &mut Vec<RenderSprite>) {
+        #[cfg(target_os = "horizon")]
+        {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static LOGGED: AtomicBool = AtomicBool::new(false);
+            if !LOGGED.swap(true, Ordering::Relaxed) {
+                eprintln!(
+                    "[siglus][cursor] drawing controller arrow at ({},{})",
+                    self.input.mouse_x, self.input.mouse_y
+                );
+            }
+        }
         let image = self.controller_cursor_image.get_or_insert_with(|| {
-            const ARROW: [&[u8; 11]; 15] = [
-                b"#..........",
-                b"##.........",
-                b"#o#........",
-                b"#oo#.......",
-                b"#ooo#......",
-                b"#oooo#.....",
-                b"#ooooo#....",
-                b"#oooooo#...",
-                b"#ooooooo#..",
-                b"#oooo####..",
-                b"#oo#o#.....",
-                b"#o##oo#....",
-                b"##..#o#....",
-                b"....#oo#...",
-                b".....##....",
-            ];
-            let rgba = ARROW
-                .iter()
-                .flat_map(|row| row.iter())
-                .flat_map(|pixel| match pixel {
-                    b'#' => [0, 0, 0, 255],
-                    b'o' => [255, 255, 255, 255],
-                    _ => [0; 4],
-                })
-                .collect();
-            self.images.insert_image(crate::assets::RgbaImage {
-                width: ARROW[0].len() as u32,
-                height: ARROW.len() as u32,
-                center_x: 0,
-                center_y: 0,
-                rgba,
-            })
+            let arrow = build_controller_arrow_image();
+            self.images.insert_image(arrow)
         });
         list.push(RenderSprite::with_sorter(
             None,
@@ -2218,8 +2248,10 @@ impl CommandContext {
             Sprite {
                 image_id: Some(image.clone()),
                 visible: true,
-                x: self.input.mouse_x,
-                y: self.input.mouse_y,
+                // The arrow texture has a 1px outline margin around the
+                // hotspot (tip at 1,1).
+                x: self.input.mouse_x - 1,
+                y: self.input.mouse_y - 1,
                 order: i32::MAX,
                 ..Default::default()
             },
@@ -17872,3 +17904,75 @@ mod load_message_window_tests {
 
 #[cfg(test)]
 mod object_mask_tests;
+
+#[cfg(target_os = "horizon")]
+fn build_controller_arrow_image() -> crate::assets::RgbaImage {
+    // 4x the old 11x15 bitmap arrow (normal desktop cursor is ~5x its area),
+    // rasterized directly at high resolution with a 2px black outline so the
+    // diagonal edge is smooth instead of blocky.
+    const W: u32 = 33;
+    const H: u32 = 61;
+    // Arrow polygon in target pixels (tip at 1,1, +1 margin for the outline).
+    const POLY: [(f32, f32); 7] = [
+        (1.0, 1.0),
+        (1.0, 41.0),
+        (11.0, 33.0),
+        (19.0, 57.0),
+        (25.0, 55.0),
+        (17.0, 31.0),
+        (29.0, 31.0),
+    ];
+    fn inside(x: f32, y: f32) -> bool {
+        let mut inside = false;
+        let mut j = POLY.len() - 1;
+        for i in 0..POLY.len() {
+            let (xi, yi) = POLY[i];
+            let (xj, yj) = POLY[j];
+            if ((yi > y) != (yj > y))
+                && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)
+            {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    }
+    let mut rgba = vec![0u8; (W * H * 4) as usize];
+    for y in 0..H {
+        for x in 0..W {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            if inside(px, py) {
+                let o = ((y * W + x) * 4) as usize;
+                rgba[o..o + 4].copy_from_slice(&[255, 255, 255, 255]);
+            } else {
+                // 2px black outline: any interior pixel within distance 2.
+                let mut edge = false;
+                'outer: for dy in -2..=2 {
+                    for dx in -2..=2 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = px + dx as f32;
+                        let ny = py + dy as f32;
+                        if nx >= 0.0 && ny >= 0.0 && nx < W as f32 && ny < H as f32 && inside(nx, ny) {
+                            edge = true;
+                            break 'outer;
+                        }
+                    }
+                }
+                if edge {
+                    let o = ((y * W + x) * 4) as usize;
+                    rgba[o..o + 4].copy_from_slice(&[0, 0, 0, 255]);
+                }
+            }
+        }
+    }
+    crate::assets::RgbaImage {
+        width: W,
+        height: H,
+        center_x: 0,
+        center_y: 0,
+        rgba,
+    }
+}

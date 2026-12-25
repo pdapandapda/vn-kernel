@@ -33,6 +33,32 @@ impl Backend for SwitchBackend {
     }
 }
 
+/// Drive the Kira renderer directly after engine teardown so stop commands
+/// are processed and streaming sounds reach `PlaybackState::Stopped` even if
+/// the audren wave buffer queue is not recycling; their decoder threads then
+/// exit instead of staying parked across the chainload.
+pub fn drain_stopped() {
+    for _ in 0..500 {
+        if let Some(slot) = RENDERER.get() {
+            if let Ok(mut guard) = slot.lock() {
+                if let Some(renderer) = guard.as_mut() {
+                    for _ in 0..8 {
+                        renderer.on_start_processing();
+                        for _ in 0..128 {
+                            let _ = renderer.process();
+                        }
+                    }
+                }
+            }
+        }
+        let remaining = kira::sound::streaming::join_finished_streaming_decoders();
+        if remaining == 0 && kira::sound::streaming::streaming_decoder_thread_count() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 /// Fill interleaved signed 16-bit stereo samples for a native audio device.
 pub unsafe fn render_stereo_i16(dst: *mut i16, frames: usize) {
     if dst.is_null() || frames == 0 {
@@ -58,4 +84,9 @@ pub unsafe fn render_stereo_i16(dst: *mut i16, frames: usize) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn siglus_switch_audio_render_i16(dst: *mut i16, frames: usize) {
     unsafe { render_stereo_i16(dst, frames) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn siglus_switch_audio_drain_stopped() {
+    drain_stopped();
 }

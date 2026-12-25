@@ -4051,6 +4051,26 @@ impl<'a> SceneVm<'a> {
     /// and return only when a command changes the proc, enters a wait, returns,
     /// or stops the VM. There is no per-frame instruction quota here.
     pub fn run_script_proc_continue(&mut self) -> Result<bool> {
+        #[cfg(target_os = "horizon")]
+        let (run_t0, steps_before) = (crate::platform_time::Instant::now(), self.steps);
+        let result = self.run_script_proc_continue_inner();
+        #[cfg(target_os = "horizon")]
+        {
+            let total_ms = run_t0.elapsed().as_secs_f64() * 1000.0;
+            if total_ms >= 30.0 {
+                eprintln!(
+                    "[siglus][vm] total={:.1}ms steps={} scene={:?} line={}",
+                    total_ms,
+                    self.steps.saturating_sub(steps_before),
+                    self.current_scene_name,
+                    self.current_line_no
+                );
+            }
+        }
+        result
+    }
+
+    fn run_script_proc_continue_inner(&mut self) -> Result<bool> {
         if self.halted {
             return Ok(false);
         }
@@ -4074,6 +4094,12 @@ impl<'a> SceneVm<'a> {
 
         loop {
             let proc_generation_before = self.ctx.proc_generation();
+            #[cfg(target_os = "horizon")]
+            let (step_t0, step_pc, step_op) = (
+                crate::platform_time::Instant::now(),
+                self.stream.get_prg_cntr(),
+                self.stream.scn.get(self.stream.get_prg_cntr()).copied().unwrap_or(0),
+            );
             let running = match self.step_inner(true) {
                 Ok(running) => running,
                 Err(err) => {
@@ -4084,6 +4110,20 @@ impl<'a> SceneVm<'a> {
                     return Err(err);
                 }
             };
+            #[cfg(target_os = "horizon")]
+            {
+                let step_ms = step_t0.elapsed().as_secs_f64() * 1000.0;
+                if step_ms >= 15.0 {
+                    eprintln!(
+                        "[siglus][vm] slow step={:.1}ms op={} pc=0x{:x} scene={:?} line={}",
+                        step_ms,
+                        Self::vm_opcode_name(step_op),
+                        step_pc,
+                        self.current_scene_name,
+                        self.current_line_no
+                    );
+                }
+            }
             if !running || self.halted {
                 return Ok(running);
             }
@@ -4617,9 +4657,13 @@ impl<'a> SceneVm<'a> {
                 }
 
                 let ret_form = self.stream.pop_i32()?;
-                if let Some(raw_head) = elm.first().copied() {
-                    let form_id = self.canonical_runtime_form_id(raw_head as u32) as i32;
-                    let op_id = if elm.len() >= 2 { elm[1] } else { arg_list_id };
+                let form_id = elm
+                    .first()
+                    .copied()
+                    .map(|raw_head| self.canonical_runtime_form_id(raw_head as u32) as i32)
+                    .unwrap_or(-1);
+                let op_id = if elm.len() >= 2 { elm[1] } else { arg_list_id };
+                if elm.first().is_some() {
                     self.sg_omv_trace_command(
                         "CD_COMMAND",
                         &elm,
@@ -4633,7 +4677,37 @@ impl<'a> SceneVm<'a> {
                 let _ = self.ctx.take_read_flag_no_request();
                 let block_generation = self.ctx.wait.block_generation();
                 let proc_generation = self.ctx.proc_generation();
+                #[cfg(target_os = "horizon")]
+                let cmd_t0 = crate::platform_time::Instant::now();
+                #[cfg(target_os = "horizon")]
+                let elm_snapshot: Vec<i32> = elm.iter().copied().take(14).collect();
                 self.exec_command(elm, arg_list_id, ret_form, &mut args)?;
+                #[cfg(target_os = "horizon")]
+                {
+                    let cmd_ms = cmd_t0.elapsed().as_secs_f64() * 1000.0;
+                    if cmd_ms >= 15.0 {
+                        let args_dbg: Vec<String> = args
+                            .iter()
+                            .take(3)
+                            .map(|v| {
+                                let s = format!("{v:?}");
+                                s.chars().take(100).collect::<String>()
+                            })
+                            .collect();
+                        eprintln!(
+                            "[siglus][cmd] exec={:.1}ms form={} op={} elm={:?} al={} ret={} args={:?} scene={:?} line={}",
+                            cmd_ms,
+                            form_id,
+                            op_id,
+                            elm_snapshot,
+                            arg_list_id,
+                            ret_form,
+                            args_dbg,
+                            self.current_scene_name,
+                            self.current_line_no
+                        );
+                    }
+                }
                 self.drain_runtime_save_load_requests()?;
                 if self.ctx.take_read_flag_no_request() {
                     // SiglusCompiler's command read-flag ABI changed over
@@ -4681,12 +4755,24 @@ impl<'a> SceneVm<'a> {
             CD_TEXT => {
                 let rf_flag_no = self.stream.pop_i32()?;
                 let text = self.pop_str()?;
+                #[cfg(target_os = "horizon")]
+                let text_t0 = crate::platform_time::Instant::now();
                 if !crate::runtime::forms::stage::cd_text_current_mwnd(
                     &mut self.ctx,
                     &text,
                     rf_flag_no as i64,
                 ) {
                     self.ctx.ui.set_message(text);
+                }
+                #[cfg(target_os = "horizon")]
+                {
+                    let text_ms = text_t0.elapsed().as_secs_f64() * 1000.0;
+                    if text_ms >= 15.0 {
+                        eprintln!(
+                            "[siglus][cmd] text={:.1}ms scene={:?} line={}",
+                            text_ms, self.current_scene_name, self.current_line_no
+                        );
+                    }
                 }
                 self.drain_runtime_save_load_requests()?;
             }

@@ -246,9 +246,10 @@ impl AudioHub {
             .manager
             .as_mut()
             .ok_or_else(|| anyhow!("audio disabled"))?;
-        manager
+        let handle = manager
             .play(data)
-            .map_err(|_| anyhow!("kira: play streaming sound failed"))
+            .map_err(|_| anyhow!("kira: play streaming sound failed"))?;
+        Ok(handle)
     }
 
     pub fn set_track_volume_raw(&mut self, kind: TrackKind, volume_raw: u8) {

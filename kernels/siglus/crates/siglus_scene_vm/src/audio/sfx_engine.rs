@@ -69,6 +69,19 @@ impl SlotHandle {
     }
 }
 
+impl Drop for SlotHandle {
+    fn drop(&mut self) {
+        // Kira streaming sounds own a decoder thread that only exits once the
+        // sound state becomes Stopped. Dropping the handle without a stop
+        // command leaks that thread across a Horizon chainload.
+        let immediate = Tween {
+            duration: Duration::ZERO,
+            ..Tween::default()
+        };
+        self.stop(immediate);
+    }
+}
+
 /// Sound data for `SfxEngine::start_in_slot`.
 enum SlotSound {
     Static(StaticSoundData),
@@ -82,7 +95,9 @@ use crate::audio::bgm::{
 use crate::audio::{AudioHub, TrackKind};
 
 fn decode_koe_no_for_project(project_dir: &Path, koe_no: i64) -> Result<Vec<u8>> {
+    let _t0 = crate::platform_time::Instant::now();
     let resolved = resolve_koe_source(project_dir, koe_no)?;
+    let _t_resolved = _t0.elapsed();
     let wav = match &resolved {
         KoeSource::File(path) => {
             decode_bgm_to_wav_bytes(path, None)
@@ -95,6 +110,14 @@ fn decode_koe_no_for_project(project_dir: &Path, koe_no: i64) -> Result<Vec<u8>>
                 .wav_bytes
         }
     };
+    #[cfg(target_os = "horizon")]
+    eprintln!(
+        "[siglus][koe] decode koe_no={} resolve={:.1}ms total={:.1}ms wav_bytes={}",
+        koe_no,
+        _t_resolved.as_secs_f64() * 1000.0,
+        _t0.elapsed().as_secs_f64() * 1000.0,
+        wav.len()
+    );
     if env_is_set!("SG_AUDIO_TRACE") {
         eprintln!(
             "[SG_AUDIO_TRACE] koe resolved koe_no={} source={:?} wav_ms={:?}",
@@ -588,6 +611,7 @@ impl SfxEngine {
             bail!("slot out of range: {slot}");
         }
         let duration_ms = wav_duration_ms(&wav).or(Some(2000));
+        let _t_decode = crate::platform_time::Instant::now();
         let sound = if audio.is_enabled() {
             Some(SlotSound::Static(
                 StaticSoundData::from_cursor(Cursor::new(wav)).context("kira: decode WAV bytes")?,
@@ -595,6 +619,12 @@ impl SfxEngine {
         } else {
             None
         };
+        #[cfg(target_os = "horizon")]
+        eprintln!(
+            "[siglus][koe] kira-static {} prepare={:.1}ms",
+            display_name,
+            _t_decode.elapsed().as_secs_f64() * 1000.0
+        );
         self.start_in_slot(
             audio,
             slot,
@@ -1190,8 +1220,50 @@ fn load_koe_mouth_volume_table(
 type PendingKoeDecode = (
     (i64, u16),
     String,
-    std::sync::mpsc::Receiver<Result<Vec<u8>, String>>,
+    std::sync::mpsc::Receiver<Result<(Vec<u8>, Vec<f32>), String>>,
 );
+
+static KOE_WORKERS: std::sync::OnceLock<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>> =
+    std::sync::OnceLock::new();
+
+fn register_koe_worker(handle: std::thread::JoinHandle<()>) {
+    let slot = KOE_WORKERS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    if let Ok(mut list) = slot.lock() {
+        list.retain(|h| !h.is_finished());
+        list.push(handle);
+    }
+}
+
+/// Wait (bounded) for in-flight voice decode workers to finish before libnx
+/// tears down fsdev on exit. Returns how many are still running.
+pub fn wait_koe_workers(timeout_ms: u64) -> usize {
+    let Some(slot) = KOE_WORKERS.get() else {
+        return 0;
+    };
+    let start = std::time::Instant::now();
+    loop {
+        let mut remaining = 0usize;
+        if let Ok(mut list) = slot.lock() {
+            let mut i = 0;
+            while i < list.len() {
+                if list[i].is_finished() {
+                    let handle = list.remove(i);
+                    let _ = handle.join();
+                } else {
+                    remaining += 1;
+                    i += 1;
+                }
+            }
+        }
+        if remaining == 0 {
+            return 0;
+        }
+        if start.elapsed().as_millis() as u64 >= timeout_ms {
+            return remaining;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
 
 pub struct KoeEngine {
     inner: SfxEngine,
@@ -1206,6 +1278,8 @@ pub struct KoeEngine {
     /// Decoded/JITAN-converted voice cache keyed by (koe_no, jitan_rate).
     /// The original re-runs JITAN when the configured rate changes.
     decode_cache: HashMap<(i64, u16), std::sync::Arc<Vec<u8>>>,
+    /// Mouth-volume tables loaded off the main thread with each decode.
+    mouth_cache: HashMap<(i64, String), Vec<f32>>,
 }
 
 impl KoeEngine {
@@ -1224,6 +1298,7 @@ impl KoeEngine {
             mouth_volume_table: Vec::new(),
             pending_decode: None,
             decode_cache: HashMap::new(),
+            mouth_cache: HashMap::new(),
         }
     }
 
@@ -1259,22 +1334,39 @@ impl KoeEngine {
         let jitan_rate = jitan_rate.clamp(100, 400);
         let cache_key = (koe_no, jitan_rate);
         if let Some(wav) = self.decode_cache.get(&cache_key).cloned() {
-            self.finish_koe_start(audio, koe_no, current_append_dir, (*wav).clone())?;
+            self.finish_koe_start(audio, koe_no, current_append_dir, (*wav).clone(), None)?;
             return Ok(());
         }
 
         // Decode and perform the original on-memory JITAN conversion on the
         // worker.  This mirrors elm_sound_player.cpp: decode KOE first, then
         // construct a mono time-compressed memory sound before playback.
+        // The mouth-volume table lives in `dat/zNNNNNNNNN.vol.csv` on the SD
+        // card; read it on the worker too.  Opening a file in the huge `dat`
+        // directory on the SD card can take hundreds of ms, which used to
+        // stall the main thread on every new voice line.
         let project_dir = self.inner.project_dir.clone();
         let append_dir = current_append_dir.to_string();
+        let worker_append_dir = append_dir.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let result = decode_koe_no_for_project(&project_dir, koe_no)
-                .and_then(|wav| crate::audio::jitan::convert_koe_wav(wav, jitan_rate))
-                .map_err(|err| format!("{err:#}"));
+        let handle = std::thread::spawn(move || {
+            let worker_t0 = Instant::now();
+            let result = (|| -> Result<(Vec<u8>, Vec<f32>)> {
+                let wav = decode_koe_no_for_project(&project_dir, koe_no)?;
+                let wav = crate::audio::jitan::convert_koe_wav(wav, jitan_rate)?;
+                let mouth = load_koe_mouth_volume_table(&project_dir, &worker_append_dir, koe_no)?;
+                Ok((wav, mouth))
+            })()
+            .map_err(|err| format!("{err:#}"));
+            #[cfg(target_os = "horizon")]
+            eprintln!(
+                "[siglus][koe] worker koe_no={} total={:.1}ms",
+                koe_no,
+                worker_t0.elapsed().as_secs_f64() * 1000.0
+            );
             let _ = tx.send(result);
         });
+        register_koe_worker(handle);
         self.pending_decode = Some((cache_key, append_dir, rx));
         Ok(())
     }
@@ -1285,9 +1377,20 @@ impl KoeEngine {
         koe_no: i64,
         current_append_dir: &str,
         wav: Vec<u8>,
+        mouth: Option<Vec<f32>>,
     ) -> Result<()> {
-        self.mouth_volume_table =
-            load_koe_mouth_volume_table(&self.inner.project_dir, current_append_dir, koe_no)?;
+        let mouth_key = (koe_no, current_append_dir.to_string());
+        if let Some(mouth) = mouth {
+            self.mouth_cache.insert(mouth_key, mouth.clone());
+            self.mouth_volume_table = mouth;
+        } else if let Some(cached) = self.mouth_cache.get(&mouth_key) {
+            self.mouth_volume_table = cached.clone();
+        } else {
+            self.mouth_volume_table =
+                load_koe_mouth_volume_table(&self.inner.project_dir, current_append_dir, koe_no)?;
+            self.mouth_cache
+                .insert(mouth_key, self.mouth_volume_table.clone());
+        }
         self.inner.play_decoded_wav_in_slot_with_options(
             audio,
             0,
@@ -1315,14 +1418,21 @@ impl KoeEngine {
         #[cfg(not(feature = "virtual-clock"))]
         let received = rx.try_recv();
         match received {
-            Ok(Ok(wav)) => {
+            Ok(Ok((wav, mouth))) => {
                 if self.decode_cache.len() < 24 {
                     self.decode_cache
                         .insert(cache_key, std::sync::Arc::new(wav.clone()));
                 }
-                if let Err(err) = self.finish_koe_start(audio, koe_no, &append_dir, wav) {
+                let finish_t0 = Instant::now();
+                if let Err(err) = self.finish_koe_start(audio, koe_no, &append_dir, wav, Some(mouth)) {
                     log::warn!("koe async start failed koe_no={koe_no}: {err:#}");
                 }
+                #[cfg(target_os = "horizon")]
+                eprintln!(
+                    "[siglus][koe] finish koe_no={} finish={:.1}ms",
+                    koe_no,
+                    finish_t0.elapsed().as_secs_f64() * 1000.0
+                );
             }
             Ok(Err(err)) => {
                 log::warn!("koe async decode failed koe_no={koe_no}: {err}");

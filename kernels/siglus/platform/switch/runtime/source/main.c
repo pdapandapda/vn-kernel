@@ -1,34 +1,52 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <switch.h>
 #include <switch/nvidia/address_space.h>
 #include <switch/nvidia/map.h>
+#include <switch/runtime/nxlink.h>
 
 #include "gpu.h"
 
 static int g_vn_romfs_mounted = 0;
 
+/* Redirect stdout/stderr to an `nxlink -s` host when one is listening. */
+void userAppInit(void) {
+    socketInitializeDefault();
+    nxlinkStdio();
+    hidInitializeTouchScreen();
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+}
+
 void userAppExit(void) {
+    socketExit();
     if (g_vn_romfs_mounted) {
         romfsExit();
         g_vn_romfs_mounted = 0;
     }
 }
+extern void __nx_win_exit(void);
+
 void __appExit(void) {
+    /* Same hook order as libnx's default __appExit (and krkr Switch):
+       release the default NWindow / VI layer before the other services. */
     if (g_vn_romfs_mounted) {
         romfsExit();
         g_vn_romfs_mounted = 0;
     }
+    __nx_win_exit();
     fsdevUnmountAll();
     fsExit();
     timeExit();
     hidExit();
     appletExit();
     smExit();
+    socketExit();
 }
 
 /* Return to the vnrun frontend after the game exits: hbmenu's loader chain-
@@ -163,6 +181,9 @@ extern void siglus_switch_engine_move_pointer(void* host, int32_t x, int32_t y, 
 extern void siglus_switch_engine_touch(void* host, int32_t phase, double x, double y);
 extern void siglus_switch_engine_destroy(void* host);
 extern void siglus_switch_engine_flush(void* host);
+extern void siglus_switch_engine_stop_prefetch(void);
+extern void siglus_switch_engine_wait_workers(void);
+extern void siglus_switch_audio_drain_stopped(void);
 extern void siglus_switch_audio_render_i16(int16_t* dst, size_t frames);
 
 /* A packaged game is self-contained: prefer its RomFS payload.  Keeping the
@@ -174,6 +195,7 @@ static const char* const SdmcGameRoot = "sdmc:/switch/siglus_rs/game";
 /* Keep startup diagnostics usable even when Rust's stdio implementation is
  * unavailable on a particular Horizon loader/emulator. */
 void siglus_switch_log_message(const char* message) {
+    fputs(message, stderr);
     FILE* const file = fopen("sdmc:/switch/siglus_rs/siglus_switch.log", "ab");
     if (file == NULL) return;
     fputs(message, file);
@@ -230,9 +252,9 @@ static const char* select_game_root(void) {
 }
 
 void siglus_switch_random_fill(void* buffer, size_t length) {
-    siglus_switch_log_message("siglus_switch: random-fill begin\n");
+    /* Called by Rust's getrandom on every fresh worker thread (HashMap seeds);
+       never log per call: this used to fopen/fclose on the SD card. */
     randomGet(buffer, length);
-    siglus_switch_log_message("siglus_switch: random-fill complete\n");
 }
 
 /* Rust's newlib std build uses these Unix-shaped hooks.  Horizon has neither
@@ -248,6 +270,45 @@ long sysconf(int name) {
     (void) name;
     return 4096;
 }
+
+/* `-render=vulkan` / `-render=deko3d` is appended by the vnrun settings page
+ * (same convention as the krkr kernel).  Anything unknown keeps the default
+ * deko3d renderer. */
+static SiglusGpuBackend backend_from_value(const char* value) {
+    if (!value) return SiglusGpuBackend_Deko3d;
+    if (strcasecmp(value, "vulkan") == 0 || strcasecmp(value, "vk") == 0)
+        return SiglusGpuBackend_Vulkan;
+    return SiglusGpuBackend_Deko3d;
+}
+
+static SiglusGpuBackend select_render_backend_arg(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        const char* arg = argv[i];
+        if (!arg) continue;
+        const char* value = NULL;
+        if (strncmp(arg, "-render=", 8) == 0) value = arg + 8;
+        else if (strncmp(arg, "--render=", 9) == 0) value = arg + 9;
+        else if (strcmp(arg, "-render") == 0 && i + 1 < argc) value = argv[i + 1];
+        else {
+            /* Some loaders hand the whole --args string over as one argv. */
+            const char* inline_flag = strstr(arg, "-render=");
+            if (inline_flag) value = inline_flag + 8;
+        }
+        if (!value) continue;
+        char mode[16];
+        size_t n = 0;
+        while (value[n] && value[n] != ' ' && n + 1 < sizeof(mode)) {
+            mode[n] = value[n];
+            ++n;
+        }
+        mode[n] = 0;
+        return backend_from_value(mode);
+    }
+    return SiglusGpuBackend_Deko3d;
+}
+
+static void start_audio_thread(void);
+static void stop_audio_thread(void);
 
 static void initialize_audio(void) {
     static const AudioRendererConfig config = {
@@ -311,6 +372,7 @@ static void initialize_audio(void) {
         return;
     }
     siglus_switch_log_message("siglus_switch: audio-ready\n");
+    start_audio_thread();
 }
 
 static void pump_audio(void) {
@@ -331,7 +393,54 @@ static void pump_audio(void) {
     audrvUpdate(&audio_driver);
 }
 
+static Thread g_audio_thread;
+static u8 g_audio_thread_stack[0x4000] __attribute__((aligned(0x1000)));
+static volatile bool g_audio_thread_run;
+static bool g_audio_thread_started;
+
+/* The audren queue holds 6 x 20 ms buffers; pumping it from the main loop
+ * starved the mixer whenever a VM command blocked the main thread for a
+ * texture read or decode (audible BGM gap on UI clicks).  The pump now runs
+ * on its own core so main-thread stalls no longer interrupt playback. */
+static void audio_thread_main(void* arg) {
+    (void) arg;
+    while (g_audio_thread_run) {
+        pump_audio();
+        svcSleepThread(5 * 1000 * 1000);
+    }
+}
+
+static void start_audio_thread(void) {
+    if (g_audio_thread_started || !audio_driver_initialized) return;
+    g_audio_thread_run = true;
+    const Result rc = threadCreate(&g_audio_thread, audio_thread_main, NULL, g_audio_thread_stack,
+                                   sizeof(g_audio_thread_stack), 0x20, 2);
+    if (R_FAILED(rc)) {
+        log_startup_result("threadCreate(audio)", rc);
+        g_audio_thread_run = false;
+        return;
+    }
+    const Result start_rc = threadStart(&g_audio_thread);
+    if (R_FAILED(start_rc)) {
+        log_startup_result("threadStart(audio)", start_rc);
+        g_audio_thread_run = false;
+        threadClose(&g_audio_thread);
+        return;
+    }
+    g_audio_thread_started = true;
+    siglus_switch_log_message("siglus_switch: audio-thread started\n");
+}
+
+static void stop_audio_thread(void) {
+    if (!g_audio_thread_started) return;
+    g_audio_thread_run = false;
+    threadWaitForExit(&g_audio_thread);
+    threadClose(&g_audio_thread);
+    g_audio_thread_started = false;
+}
+
 static void exit_audio(void) {
+    stop_audio_thread();
     if (audio_driver_initialized) audrvClose(&audio_driver);
     if (audio_renderer_initialized) audrenExit();
 }
@@ -341,11 +450,15 @@ static void exit_audio(void) {
 static const char* select_game_root_arg(int argc, char** argv) {
     static char dirbuf[1024];
     if (argc > 1 && argv[1] && argv[1][0]) {
+        snprintf(dirbuf, sizeof(dirbuf), "%s", argv[1]);
+        /* Loaders that pass the whole --args string as one argv put options
+         * after the path separated by spaces. */
+        char* space = strchr(dirbuf, ' ');
+        if (space) *space = 0;
         struct stat st;
-        if (stat(argv[1], &st) == 0) {
-            if (S_ISDIR(st.st_mode)) return argv[1];
+        if (dirbuf[0] && stat(dirbuf, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) return dirbuf;
             if (S_ISREG(st.st_mode)) {
-                snprintf(dirbuf, sizeof(dirbuf), "%s", argv[1]);
                 char* slash = strrchr(dirbuf, '/');
                 if (slash) { *slash = '\0'; return dirbuf; }
             }
@@ -397,6 +510,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    const SiglusGpuBackend gpu_backend = select_render_backend_arg(argc, argv);
+    siglus_gpu_select_backend(gpu_backend);
+    siglus_switch_log_message(gpu_backend == SiglusGpuBackend_Vulkan
+                                  ? "siglus_switch: renderer vulkan\n"
+                                  : "siglus_switch: renderer deko3d\n");
     siglus_gpu_init();
     initialize_audio();
 
@@ -424,8 +542,10 @@ int main(int argc, char** argv) {
     unsigned frame_count = 0;
     uint64_t period_start = armGetSystemTick();
     uint64_t last_input_tick = period_start;
+    int stick_max_x = 0, stick_max_y = 0;
     siglus_switch_log_message("siglus_switch: main-loop enter\n");
     while (appletMainLoop()) {
+        const uint64_t frame_begin_tick = armGetSystemTick();
         padUpdate(&pad);
         const uint64_t buttons_down = padGetButtonsDown(&pad);
         const uint64_t buttons_up = padGetButtonsUp(&pad);
@@ -450,59 +570,129 @@ int main(int argc, char** argv) {
         }
         touch_active = has_touch;
         if (engine != NULL) {
-            const uint64_t right_stick_directions =
+            // Left stick (primary, the user's habit) or right stick moves the
+            // simulated mouse cursor.
+            const HidAnalogStickState lstick = padGetStickPos(&pad, 0);
+            const HidAnalogStickState rstick = padGetStickPos(&pad, 1);
+            int stick_x = lstick.x;
+            int stick_y = lstick.y;
+            if (!(stick_x > 6000 || stick_x < -6000 ||
+                  stick_y > 6000 || stick_y < -6000)) {
+                stick_x = rstick.x;
+                stick_y = rstick.y;
+            }
+            if (!(stick_x > 6000 || stick_x < -6000 ||
+                  stick_y > 6000 || stick_y < -6000)) {
+                const uint64_t stick_held = padGetButtons(&pad);
+                if (stick_held & HidNpadButton_StickLLeft) stick_x = -24000;
+                if (stick_held & HidNpadButton_StickLRight) stick_x = 24000;
+                if (stick_held & HidNpadButton_StickLUp) stick_y = 24000;
+                if (stick_held & HidNpadButton_StickLDown) stick_y = -24000;
+                if (stick_held & HidNpadButton_StickRLeft) stick_x = -24000;
+                if (stick_held & HidNpadButton_StickRRight) stick_x = 24000;
+                if (stick_held & HidNpadButton_StickRUp) stick_y = 24000;
+                if (stick_held & HidNpadButton_StickRDown) stick_y = -24000;
+            }
+            if (stick_x > stick_max_x) stick_max_x = stick_x;
+            if (stick_x < -stick_max_x) stick_max_x = -stick_x;
+            if (stick_y > stick_max_y) stick_max_y = stick_y;
+            if (stick_y < -stick_max_y) stick_max_y = -stick_y;
+            if (stick_x > 6000 || stick_x < -6000 ||
+                stick_y > 6000 || stick_y < -6000) {
+                static int stick_logged = 0;
+                if (!stick_logged) {
+                    stick_logged = 1;
+                    char sbuf[128];
+                    snprintf(sbuf, sizeof(sbuf),
+                             "siglus_switch: stick active (%d,%d)\n",
+                             stick_x, stick_y);
+                    siglus_switch_log_message(sbuf);
+                }
+                siglus_switch_engine_move_pointer(engine, stick_x, stick_y, input_seconds);
+            }
+            // Stick direction pseudo-buttons drive the pointer, not the game's
+            // arrow-key navigation; D-pad (12..15) still sends directions.
+            const uint64_t stick_pseudo_buttons =
+                HidNpadButton_StickLLeft | HidNpadButton_StickLRight |
+                HidNpadButton_StickLUp | HidNpadButton_StickLDown |
                 HidNpadButton_StickRLeft | HidNpadButton_StickRRight |
                 HidNpadButton_StickRUp | HidNpadButton_StickRDown;
-            // Use the controller's existing direction bits to ignore stick drift.
-            if (padGetButtons(&pad) & right_stick_directions) {
-                const HidAnalogStickState stick = padGetStickPos(&pad, 1);
-                siglus_switch_engine_move_pointer(engine, stick.x, stick.y, input_seconds);
-            }
             for (uint8_t button = 0; button < 32; ++button) {
                 const uint64_t bit = UINT64_C(1) << button;
-                if (buttons_down & bit) siglus_switch_engine_gamepad(engine, button, true);
+                if ((buttons_down & bit) && !(stick_pseudo_buttons & bit))
+                    siglus_switch_engine_gamepad(engine, button, true);
             }
             // Presses precede releases so moving a held direction between the
             // D-pad and left stick in one poll does not generate a second step.
             for (uint8_t button = 0; button < 32; ++button) {
                 const uint64_t bit = UINT64_C(1) << button;
-                if (buttons_up & bit) siglus_switch_engine_gamepad(engine, button, false);
+                if ((buttons_up & bit) && !(stick_pseudo_buttons & bit))
+                    siglus_switch_engine_gamepad(engine, button, false);
             }
         }
         if (first_frame) siglus_switch_log_message("siglus_switch: first-frame step begin\n");
+        const uint64_t step_begin_tick = armGetSystemTick();
         if (engine != NULL && siglus_switch_engine_step(engine, 16)) {
             break;
         }
+        const uint64_t step_end_tick = armGetSystemTick();
         if (first_frame) siglus_switch_log_message("siglus_switch: first-frame step complete\n");
-        /* The engine step rendered and presented the frame. */
-        pump_audio();
+        /* The engine step rendered and presented the frame.  Audio is pumped
+         * by the dedicated audio thread (see audio_thread_main). */
         first_frame = false;
+        const uint64_t frame_end_tick = armGetSystemTick();
+        const double frame_ms = 1000.0 * (double) (frame_end_tick - frame_begin_tick) /
+                                (double) armGetSystemTickFreq();
+        if (frame_ms >= 100.0) {
+            const double step_ms = 1000.0 * (double) (step_end_tick - step_begin_tick) /
+                                   (double) armGetSystemTickFreq();
+            const double pump_ms = 1000.0 * (double) (frame_end_tick - step_end_tick) /
+                                   (double) armGetSystemTickFreq();
+            char stall[160];
+            snprintf(stall, sizeof(stall),
+                     "siglus_switch: frame stall %.1f ms (step %.1f pump %.1f) frame=%u\n",
+                     frame_ms, step_ms, pump_ms, frame_count);
+            siglus_switch_log_message(stall);
+        }
         if (++frame_count % 600 == 0) {
             const uint64_t now = armGetSystemTick();
-            char message[96];
-            snprintf(message, sizeof(message), "siglus_switch: frame %u, %.1f fps\n", frame_count,
-                     600.0 * armGetSystemTickFreq() / (double) (now - period_start));
+            char message[160];
+            snprintf(message, sizeof(message),
+                     "siglus_switch: frame %u, %.1f fps stick_max=(%d,%d)\n", frame_count,
+                     600.0 * armGetSystemTickFreq() / (double) (now - period_start),
+                     stick_max_x, stick_max_y);
             siglus_switch_log_message(message);
+            stick_max_x = 0;
+            stick_max_y = 0;
             period_start = now;
         }
     }
 
     if (player_error[0]) {
         /* Real engine error: keep the existing diagnostics path. */
-        siglus_switch_engine_destroy(engine);
+        siglus_switch_engine_stop_prefetch();
+        if (engine != NULL) siglus_switch_engine_destroy(engine);
         exit_audio();
         siglus_gpu_exit();
         show_player_error(player_error);
         if (g_vn_romfs_mounted) { romfsExit(); g_vn_romfs_mounted = 0; }
         return 1;
     }
-    /* Normal game exit: persist the global save, point the loader at vnrun,
-       then run the full engine/audio/GPU teardown before returning from main. */
+    /* Normal game exit: persist the global save, stop the prefetch worker,
+       drop the engine (sending Kira stop commands and draining its renderer so
+       the streaming decoder threads finish and are joined), then stop audio
+       and tear down the GPU before returning to the frontend. */
     siglus_switch_engine_flush(engine);
+    siglus_switch_engine_stop_prefetch();
     siglus_switch_engine_destroy(engine);
+    siglus_switch_audio_drain_stopped();
+    siglus_switch_engine_wait_workers();
     exit_audio();
     siglus_gpu_exit();
     vn_switch_return_to_frontend(argc > 0 ? argv[0] : NULL);
     if (g_vn_romfs_mounted) { romfsExit(); g_vn_romfs_mounted = 0; }
+    /* Return from main through newlib's exit() like the other kernels: it
+       flushes streams, runs the (now harmless) fini_array entries, then
+       libnx's __libnx_exit -> __appExit -> loader return hook. */
     return 0;
 }

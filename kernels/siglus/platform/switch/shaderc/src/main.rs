@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use naga::back::glsl;
+use naga::back::{glsl, spv};
 
 /// (WGSL file, entry point, stage, output name).
 const ENTRY_POINTS: &[(&str, &str, naga::ShaderStage, &str)] = &[
@@ -80,10 +80,61 @@ fn main() {
                 failed = true;
             }
         }
+        match translate_spirv(&wgsl_dir.join(file), file, entry, stage) {
+            Ok(words) => {
+                let mut bytes = Vec::with_capacity(words.len() * 4);
+                for word in words {
+                    bytes.extend_from_slice(&word.to_le_bytes());
+                }
+                let path = out_dir.join(format!("{name}.spv"));
+                std::fs::write(&path, bytes).expect("write SPIR-V");
+            }
+            Err(error) => {
+                eprintln!("{file} {entry} (spirv): {error}");
+                failed = true;
+            }
+        }
     }
     if failed {
         std::process::exit(1);
     }
+}
+
+fn translate_spirv(
+    path: &Path,
+    file: &str,
+    entry: &str,
+    stage: naga::ShaderStage,
+) -> Result<Vec<u32>, String> {
+    let source = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
+    let mut module = naga::front::wgsl::parse_str(&source).map_err(|e| e.emit_to_string(&source))?;
+    // The unified Switch descriptor set layout reserves bindings 0..11 and
+    // 14..17 for textures/samplers and 12/13 for uniform buffers.  wipe.wgsl
+    // declares its WipeUniform at binding 8, which collides with sprite.wgsl's
+    // tex4 (binding 8).  Move it to the shared uniform binding 12 in the
+    // SPIR-V copy only; the desktop/GLSL path keeps the WGSL layout.
+    if file == "wipe.wgsl" {
+        for (_, global) in module.global_variables.iter_mut() {
+            if let Some(binding) = &mut global.binding {
+                if binding.group == 0 && binding.binding == 8 {
+                    binding.binding = 12;
+                }
+            }
+        }
+    }
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .map_err(|e| format!("validate: {e:?}"))?;
+    let options = spv::Options::default();
+    let pipeline_options = spv::PipelineOptions {
+        shader_stage: stage,
+        entry_point: entry.to_owned(),
+    };
+    spv::write_vec(&module, &info, &options, Some(&pipeline_options))
+        .map_err(|e| format!("spirv: {e}"))
 }
 
 fn translate(path: &Path, file: &str, entry: &str, stage: naga::ShaderStage) -> Result<String, String> {

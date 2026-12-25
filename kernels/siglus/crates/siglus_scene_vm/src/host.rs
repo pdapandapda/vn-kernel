@@ -424,10 +424,20 @@ impl SiglusHost {
         if self.native_messagebox_pending() {
             return Ok(false);
         }
+        #[cfg(target_os = "horizon")]
+        let step_t0 = Instant::now();
+        #[cfg(target_os = "horizon")]
+        let mut pump_ms = 0.0f64;
         if self.script_needs_pump || self.vm.ctx.wait.needs_runtime_poll() {
             #[cfg(target_os = "vita")]
             let start = Instant::now();
+            #[cfg(target_os = "horizon")]
+            let pump_t0 = Instant::now();
             self.pump_vm()?;
+            #[cfg(target_os = "horizon")]
+            {
+                pump_ms = pump_t0.elapsed().as_secs_f64() * 1000.0;
+            }
             #[cfg(target_os = "vita")]
             crate::render::vita_stats::phase(crate::render::vita_stats::PUMP, start);
         }
@@ -435,7 +445,20 @@ impl SiglusHost {
         if self.pending_exit {
             return Ok(true);
         }
+        #[cfg(target_os = "horizon")]
+        let redraw_t0 = Instant::now();
         self.redraw()?;
+        #[cfg(target_os = "horizon")]
+        {
+            let total_ms = step_t0.elapsed().as_secs_f64() * 1000.0;
+            if total_ms >= 80.0 {
+                let redraw_ms = redraw_t0.elapsed().as_secs_f64() * 1000.0;
+                eprintln!(
+                    "[siglus][step] total={:.1}ms pump={:.1}ms redraw={:.1}ms",
+                    total_ms, pump_ms, redraw_ms
+                );
+            }
+        }
         // An idle script/proc stack is not END_GAME. Platform hosts destroy
         // the session on true, so report only an explicit exit request.
         Ok(self.pending_exit)
@@ -1342,6 +1365,12 @@ impl SiglusHost {
                 self.vm.ctx.globals.syscom.pending_proc
             );
         }
+        #[cfg(target_os = "horizon")]
+        let pump_t0 = Instant::now();
+        #[cfg(target_os = "horizon")]
+        let mut script_ms = 0.0f64;
+        #[cfg(target_os = "horizon")]
+        let mut script_iters = 0u32;
         self.script_needs_pump = false;
         self.ensure_requested_script_proc();
 
@@ -1378,7 +1407,14 @@ impl SiglusHost {
             match proc.ty {
                 ProcType::Script => {
                     let proc_gen_before = self.vm.proc_generation();
+                    #[cfg(target_os = "horizon")]
+                    let script_t0 = Instant::now();
                     let running = self.vm.run_script_proc_continue()?;
+                    #[cfg(target_os = "horizon")]
+                    {
+                        script_ms += script_t0.elapsed().as_secs_f64() * 1000.0;
+                        script_iters += 1;
+                    }
                     if self.vm.take_runtime_load_completed() {
                         self.finish_runtime_load();
                         continue;
@@ -1622,6 +1658,20 @@ impl SiglusHost {
                 }
             }
             break;
+        }
+        #[cfg(target_os = "horizon")]
+        {
+            let total_ms = pump_t0.elapsed().as_secs_f64() * 1000.0;
+            if total_ms >= 60.0 {
+                eprintln!(
+                    "[siglus][pump] total={:.1}ms script={:.1}ms iters={} scene={:?} line={}",
+                    total_ms,
+                    script_ms,
+                    script_iters,
+                    self.vm.current_scene_name(),
+                    self.vm.current_line_no()
+                );
+            }
         }
         Ok(())
     }

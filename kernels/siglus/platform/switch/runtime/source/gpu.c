@@ -203,7 +203,7 @@ static void submit_recorded(void) {
     dkQueueSubmitCommands(queue, list);
 }
 
-void siglus_gpu_init(void) {
+void siglus_dk_init(void) {
     DkDeviceMaker device_maker;
     dkDeviceMakerDefaults(&device_maker);
     device_maker.cbDebug = debug_callback;
@@ -273,19 +273,62 @@ void siglus_gpu_init(void) {
     siglus_switch_log_message("siglus_switch: gpu ready\n");
 }
 
-void siglus_gpu_exit(void) {
-    /* Horizon reclaims the device and its memory when the process ends;
-     * waiting on a swapchain the compositor holds can block forever (see
-     * main.c). */
+void siglus_dk_exit(void) {
     for (unsigned i = 0; i < FrameSlots; ++i) {
-        if (slots[i].fence_pending) dkFenceWait(&slots[i].fence, 250 * 1000 * 1000LL);
+        if (slots[i].fence_pending) {
+            dkFenceWait(&slots[i].fence, 250 * 1000 * 1000LL);
+            slots[i].fence_pending = false;
+        }
     }
+    if (queue) dkQueueWaitIdle(queue);
+    for (unsigned i = 0; i < FrameSlots; ++i) release_deferred(&slots[i]);
+    if (swapchain) {
+        dkSwapchainDestroy(swapchain);
+        swapchain = NULL;
+    }
+    if (queue) dkQueueWaitIdle(queue);
+    /* The swapchain owns the NWindow buffer registrations; make sure the
+     * window drops them before the VI layer is closed by __appExit. */
+    if (window) {
+        const Result rc = nwindowReleaseBuffers(window);
+        if (R_FAILED(rc)) log_result("nwindowReleaseBuffers", (int) rc);
+        window = NULL;
+    }
+    for (int32_t i = 0; i < MaxTextures; ++i) {
+        if (!textures[i].used) continue;
+        if (textures[i].memory) dkMemBlockDestroy(textures[i].memory);
+        if (textures[i].depth_memory) dkMemBlockDestroy(textures[i].depth_memory);
+        textures[i].used = false;
+        textures[i].memory = NULL;
+        textures[i].depth_memory = NULL;
+    }
+    for (unsigned i = 0; i < FrameSlots; ++i) {
+        if (slots[i].cmdbuf) {
+            dkCmdBufDestroy(slots[i].cmdbuf);
+            slots[i].cmdbuf = NULL;
+        }
+        for (uint32_t c = 0; c < slots[i].chunk_count; ++c) {
+            if (slots[i].chunks[c]) dkMemBlockDestroy(slots[i].chunks[c]);
+            slots[i].chunks[c] = NULL;
+        }
+        slots[i].chunk_count = 0;
+        if (slots[i].ring) {
+            dkMemBlockDestroy(slots[i].ring);
+            slots[i].ring = NULL;
+        }
+    }
+    if (code_memory) { dkMemBlockDestroy(code_memory); code_memory = NULL; }
+    if (descriptor_memory) { dkMemBlockDestroy(descriptor_memory); descriptor_memory = NULL; }
+    if (framebuffer_memory) { dkMemBlockDestroy(framebuffer_memory); framebuffer_memory = NULL; }
+    if (display_depth_memory) { dkMemBlockDestroy(display_depth_memory); display_depth_memory = NULL; }
+    if (queue) { dkQueueDestroy(queue); queue = NULL; }
+    if (device) { dkDeviceDestroy(device); device = NULL; }
 }
 
-uint32_t siglus_gpu_display_width(void) { return DisplayWidth; }
-uint32_t siglus_gpu_display_height(void) { return DisplayHeight; }
+uint32_t siglus_dk_display_width(void) { return DisplayWidth; }
+uint32_t siglus_dk_display_height(void) { return DisplayHeight; }
 
-uint32_t siglus_gpu_program(const char* name) {
+uint32_t siglus_dk_program(const char* name) {
     for (uint32_t i = 0; i < program_count; ++i) {
         if (strcmp(program_names[i], name) == 0) return i + 1;
     }
@@ -317,7 +360,7 @@ uint32_t siglus_gpu_program(const char* name) {
     return ++program_count;
 }
 
-int32_t siglus_gpu_texture_create(uint32_t width, uint32_t height, uint32_t mip_levels, uint32_t flags) {
+int32_t siglus_dk_texture_create(uint32_t width, uint32_t height, uint32_t mip_levels, uint32_t flags) {
     if (width == 0 || height == 0 || mip_levels == 0) return -1;
     int32_t id = -1;
     for (int32_t i = 0; i < MaxTextures; ++i) {
@@ -348,7 +391,7 @@ int32_t siglus_gpu_texture_create(uint32_t width, uint32_t height, uint32_t mip_
     return id;
 }
 
-void siglus_gpu_texture_upload(int32_t id, uint32_t level, const uint8_t* rgba, uint32_t width, uint32_t height) {
+void siglus_dk_texture_upload(int32_t id, uint32_t level, const uint8_t* rgba, uint32_t width, uint32_t height) {
     if (!recording || id < 0 || id >= MaxTextures || !textures[id].used) return;
     const uint32_t size = width * height * 4;
     void* cpu = NULL;
@@ -371,7 +414,7 @@ void siglus_gpu_texture_upload(int32_t id, uint32_t level, const uint8_t* rgba, 
     textures_dirty = true;
 }
 
-void siglus_gpu_texture_destroy(int32_t id) {
+void siglus_dk_texture_destroy(int32_t id) {
     if (id < 0 || id >= MaxTextures || !textures[id].used) return;
     Texture* texture = &textures[id];
     defer(texture->memory, -1);
@@ -382,7 +425,7 @@ void siglus_gpu_texture_destroy(int32_t id) {
     texture->depth_memory = NULL;
 }
 
-bool siglus_gpu_texture_read(int32_t id, uint8_t* rgba) {
+bool siglus_dk_texture_read(int32_t id, uint8_t* rgba) {
     if (!recording || id < 0 || id >= MaxTextures || !textures[id].used) return false;
     Texture* texture = &textures[id];
     const uint32_t size = texture->width * texture->height * 4;
@@ -401,7 +444,7 @@ bool siglus_gpu_texture_read(int32_t id, uint8_t* rgba) {
     return true;
 }
 
-bool siglus_gpu_begin_frame(void) {
+bool siglus_dk_begin_frame(void) {
     FrameSlot* slot = &slots[frame_number % FrameSlots];
     if (slot->fence_pending) {
         /* Ryujinx can spend hundreds of milliseconds compiling a pipeline;
@@ -443,7 +486,7 @@ static bool acquire_display(void) {
     return true;
 }
 
-void siglus_gpu_begin_pass(int32_t target, const float* clear_color, bool clear_depth, int32_t clear_stencil) {
+void siglus_dk_begin_pass(int32_t target, const float* clear_color, bool clear_depth, int32_t clear_stencil) {
     if (!recording) return;
     DkCmdBuf cmdbuf = current->cmdbuf;
     DkImageView color_view;
@@ -487,12 +530,12 @@ void siglus_gpu_begin_pass(int32_t target, const float* clear_color, bool clear_
     }
 }
 
-void siglus_gpu_clear_stencil(uint8_t value) {
+void siglus_dk_clear_stencil(uint8_t value) {
     if (!recording || pass_skipped) return;
     dkCmdBufClearDepthStencil(current->cmdbuf, false, 1.0f, 0xff, value);
 }
 
-void siglus_gpu_draw(const SiglusGpuDraw* d) {
+void siglus_dk_draw(const SiglusGpuDraw* d) {
     if (!recording || pass_skipped || d->vertex_count == 0 || d->vertex_program == 0 || d->fragment_program == 0 ||
         d->vertex_program > program_count || d->fragment_program > program_count) {
         return;
@@ -609,7 +652,7 @@ void siglus_gpu_draw(const SiglusGpuDraw* d) {
     dkCmdBufDraw(cmdbuf, DkPrimitive_Triangles, d->vertex_count, 1, 0, 0);
 }
 
-void siglus_gpu_end_frame(bool present) {
+void siglus_dk_end_frame(bool present) {
     if (!recording) return;
     submit_recorded();
     dkQueueSignalFence(queue, &current->fence, true);

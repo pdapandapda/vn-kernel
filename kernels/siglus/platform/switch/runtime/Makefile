@@ -10,14 +10,16 @@ ELF2NSO := $(DEVKITPRO)/tools/bin/elf2nso
 NACPTOOL := $(DEVKITPRO)/tools/bin/nacptool
 UAM := $(DEVKITPRO)/tools/bin/uam
 
-CPPFLAGS := -I$(DEVKITPRO)/libnx/include
+CPPFLAGS := -I$(DEVKITPRO)/libnx/include -I$(DEVKITPRO)/portlibs/switch/include
 CFLAGS := -std=gnu17 -O2 -g -Wall -Wextra -ffunction-sections -fdata-sections \
-	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE $(CPPFLAGS)
+	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -DVK_USE_PLATFORM_VI_NN $(CPPFLAGS)
 LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs -g \
 	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE \
-	-Wl,--gc-sections -Wl,-Map,$(TARGET).map \
+	-Wl,--gc-sections -Wl,--allow-multiple-definition -Wl,-Map,$(TARGET).map \
 	-Wl,--wrap=nvMapCreate -Wl,--wrap=nvAddressSpaceMap -L$(DEVKITPRO)/libnx/lib
-LDLIBS := -ldeko3dd -lnx -lm
+LDLIBS := -L$(DEVKITPRO)/portlibs/switch/lib \
+	-Wl,--start-group -lvulkan -lzstd -lz -lexpat -Wl,--end-group \
+	-ldeko3dd -lnx -lm
 RUST_LIB := ../../../target/aarch64-switch/release/libsiglus_scene_vm.a
 # Crates patched for the pinned nightly (see platform/switch/patches/README.md).
 # Opt-in and scoped to this build: nothing in the current NRO depends on
@@ -37,13 +39,15 @@ ifeq ($(UNWINDING_PATCH),1)
 RUST_PATCHES += --config 'patch.crates-io.unwinding.path="platform/switch/patches/unwinding-0.2.10"'
 endif
 
-OBJECTS := $(BUILD)/main.o $(BUILD)/gpu.o
+OBJECTS := $(BUILD)/main.o $(BUILD)/gpu.o $(BUILD)/gpu_dispatch.o $(BUILD)/gpu_vk.o
 # The desktop renderer's WGSL, translated to GLSL by ../shaderc (naga) and
 # compiled by uam: the Switch draws with the desktop's shaders.
 WGSL_DIR := ../../../crates/siglus_scene_vm/src/render/shaders
 GLSL_DIR := $(BUILD)/glsl
 SHADER_NAMES := sprite mesh shadow wipe page emote
 SHADERS := $(foreach n,$(SHADER_NAMES),$(ROMFS)/shaders/$(n)_vsh.dksh $(ROMFS)/shaders/$(n)_fsh.dksh)
+# The same entry points as SPIR-V for the Vulkan/NVK backend.
+SPVS := $(foreach n,$(SHADER_NAMES),$(ROMFS)/shaders/$(n)_vsh.spv $(ROMFS)/shaders/$(n)_fsh.spv)
 
 # `rust` always runs cargo (incremental): the library depends on the whole
 # engine source, which make cannot see, so the ELF is always relinked.
@@ -81,13 +85,16 @@ $(ROMFS)/shaders/%_vsh.dksh: $(GLSL_DIR)/.stamp | $(ROMFS)/shaders
 $(ROMFS)/shaders/%_fsh.dksh: $(GLSL_DIR)/.stamp | $(ROMFS)/shaders
 	$(UAM) --stage=frag --out=$@ $(GLSL_DIR)/$*_fsh.glsl
 
+$(ROMFS)/shaders/%.spv: $(GLSL_DIR)/.stamp | $(ROMFS)/shaders
+	cp $(GLSL_DIR)/$*.spv $@
+
 $(TARGET).elf: $(OBJECTS) rust
 	$(CC) $(LDFLAGS) $(OBJECTS) $(RUST_LIB) $(LDLIBS) -o $@
 
 $(TARGET).nacp:
 	$(NACPTOOL) --create "Siglus Switch" "siglus_rs" "0.1.0" $@ --titleid=0100A11C5EED0001
 
-$(TARGET).nro: $(TARGET).elf $(TARGET).nacp $(SHADERS)
+$(TARGET).nro: $(TARGET).elf $(TARGET).nacp $(SHADERS) $(SPVS)
 	$(ELF2NRO) $< $@ --nacp=$(TARGET).nacp --romfsdir=$(ROMFS)
 
 # The same ELF compressed as an NSO: identical code to the NRO payload, used
