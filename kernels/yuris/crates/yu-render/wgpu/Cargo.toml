@@ -8,7 +8,6 @@ license.workspace = true
 log = "0.4"
 bytemuck = { version = "1.25", features = ["derive"] }
 pollster = "0.4"
-wgpu = "30.0.1"
 # DeviceOptions::display(GLES 上屏必需)。
 raw-window-handle = "0.6"
 yu-backend-soft = { path = "../soft" }
@@ -41,3 +40,11 @@ path = "src/lib.rs"
 [dev-dependencies.naga]
 version = "30.0.1"
 features = ["wgsl-in"]
+
+# Switch(horizon): 只启用 Vulkan 后端;默认特性里的 gles 会牵入
+# wayland-sys/khronos-egl/libloading(dlopen),Horizon 没有 dlopen 会链接失败。
+[target.'cfg(target_os = "horizon")'.dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
+
+[target.'cfg(not(target_os = "horizon"))'.dependencies]
+wgpu = "30.0.1"

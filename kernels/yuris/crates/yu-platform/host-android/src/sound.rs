@@ -49,9 +49,10 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"), not(target_os = "horizon")))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 #[cfg(target_os = "android")]
 use oboe::{
@@ -370,11 +371,19 @@ struct SinkInner {
     channels: Arc<AtomicU16>,
     /// 设备环(mixer 写入、回调读出):水位即"已混入、未播完"的时长。
     ring: Arc<SpscRing>,
+    /// Mixer / 输出线程句柄。Horizon (libnewlib) 的 detached 线程对象会
+    /// 残留到下一个 chainload 的 NRO,退出前必须 join。
+    #[cfg(target_os = "horizon")]
+    handles: Vec<JoinHandle<()>>,
 }
 
 impl Drop for SinkInner {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Release);
+        #[cfg(target_os = "horizon")]
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -445,20 +454,26 @@ impl SoundSink {
         // 监督线程负责建流/重开流;首次建流结果同步回报,保证 `open()`
         // 的失败语义与直连设备时一致(不静默降级成"没声音")。
         let (tx, rx) = std::sync::mpsc::channel();
-        spawn_audio_thread(shared.clone_shallow(), force_rate, tx);
+        let audio_thread = spawn_audio_thread(shared.clone_shallow(), force_rate, tx);
         match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 shared.running.store(false, Ordering::Release);
+                stop_thread(audio_thread);
                 return Err(error);
             }
             Err(_) => {
                 shared.running.store(false, Ordering::Release);
+                stop_thread(audio_thread);
                 return Err("音频流初始化超时(5s)".to_string());
             }
         }
 
-        spawn_mixer(shared.clone_shallow());
+        let mixer_thread = spawn_mixer(shared.clone_shallow());
+        #[cfg(not(target_os = "horizon"))]
+        let _ = (audio_thread, mixer_thread);
+        #[cfg(target_os = "horizon")]
+        let handles = vec![audio_thread, mixer_thread];
 
         Ok(Self {
             inner: Arc::new(SinkInner {
@@ -469,6 +484,8 @@ impl SoundSink {
                 rate: shared.rate,
                 channels: shared.channels,
                 ring: shared.ring,
+                #[cfg(target_os = "horizon")]
+                handles,
             }),
         })
     }
@@ -561,7 +578,7 @@ impl Shared {
 
 // ---------------------------------------------------------------- 音频监督线程
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"), not(target_os = "horizon")))]
 /// 设备配置指纹:任一项变化都要重开流(与 kira `check_stream` 同口径)。
 #[derive(Clone, PartialEq, Eq)]
 struct DeviceSignature {
@@ -571,7 +588,7 @@ struct DeviceSignature {
     format: cpal::SampleFormat,
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"), not(target_os = "horizon")))]
 fn describe_signature(sig: &DeviceSignature) -> String {
     format!(
         "device={} rate={} ch={} fmt={:?}",
@@ -583,7 +600,7 @@ fn describe_signature(sig: &DeviceSignature) -> String {
 ///
 /// `force_rate` 只在设备确实支持该采样率时生效(oboe 的 supported configs
 /// 是逐个采样率的枚举,不支持就直接回落,不做静默重采样)。
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"), not(target_os = "horizon")))]
 fn query_device(
     force_rate: Option<u32>,
 ) -> Result<(cpal::Device, cpal::StreamConfig, DeviceSignature), String> {
@@ -630,7 +647,7 @@ fn query_device(
     Ok((device, config, signature))
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"), not(target_os = "horizon")))]
 /// 建一条输出流(回调零锁、零分配)。
 fn build_stream(
     device: &cpal::Device,
@@ -779,13 +796,13 @@ fn build_stream(
 /// 没声音,而且表现为"突然静音"而不是报错。
 ///
 /// 首次建流结果通过 `ready` 同步回报给 [`SoundSink::open`]。
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"), not(target_os = "horizon")))]
 fn spawn_audio_thread(
     shared: Shared,
     force_rate: Option<u32>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
-) {
-    let _ = std::thread::Builder::new()
+) -> JoinHandle<()> {
+    let handle = std::thread::Builder::new()
         .name("yu-audio-out".to_string())
         .spawn(move || {
             raise_thread_priority();
@@ -888,7 +905,148 @@ fn spawn_audio_thread(
             }
             drop(stream);
             log::info!(target: "yu-android", "[sound] 音频监督线程退出");
-        });
+        })
+        .expect("spawn audio thread");
+    handle
+}
+
+/// 关闭失败时回收已经启动的输出线程(避免继续重试或残留)。
+fn stop_thread(handle: JoinHandle<()>) {
+    let _ = handle.join();
+}
+
+// ---------------------------------------------------------------- Horizon (Switch) 输出
+
+/// Nintendo Switch (Horizon): 由 C 壳打开 SDL 音频流(48kHz / S16 / stereo)
+/// 并把 `SDL_AudioStream*` 交进来。本模块用独立线程从无锁环取数据、
+/// 转 s16 后推入 SDL 流,保持约 30ms 队列;主线程卡顿(加载/切换画面)
+/// 不会让音频断供。
+#[cfg(target_os = "horizon")]
+mod horizon_output {
+    use super::*;
+    use std::ffi::c_void;
+    use std::sync::atomic::AtomicPtr;
+
+    static STREAM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+    extern "C" {
+        fn SDL_PutAudioStreamData(stream: *mut c_void, buf: *const c_void, len: i32) -> bool;
+        fn SDL_GetAudioStreamQueued(stream: *mut c_void) -> i32;
+        fn SDL_ClearAudioStream(stream: *mut c_void) -> bool;
+    }
+
+    pub fn set_stream(stream: *mut c_void) {
+        STREAM.store(stream, Ordering::Release);
+    }
+
+    const RATE: u32 = 48_000;
+    const CHANNELS: usize = 2;
+    /// 队列目标(30ms s16 stereo)。
+    const TARGET_BYTES: usize = RATE as usize * CHANNELS * 2 * 30 / 1000;
+    /// 单次推送 10ms,循环间隔 3ms。
+    const CHUNK_FRAMES: usize = 480;
+
+    pub fn spawn_audio_thread(
+        shared: Shared,
+        _force_rate: Option<u32>,
+        ready: std::sync::mpsc::Sender<Result<(), String>>,
+    ) -> JoinHandle<()> {
+        std::thread::Builder::new()
+            .name("yu-audio-out".to_string())
+            .spawn(move || {
+                let mut stream = STREAM.load(Ordering::Acquire);
+                for _ in 0..200 {
+                    if !stream.is_null() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                    stream = STREAM.load(Ordering::Acquire);
+                }
+                if stream.is_null() {
+                    let _ = ready.send(Err("SDL 音频流尚未设置".to_string()));
+                    return;
+                }
+                shared.rate.store(RATE, Ordering::Release);
+                shared.channels.store(CHANNELS as u16, Ordering::Release);
+                shared.stats.restarts.fetch_add(1, Ordering::Relaxed);
+                let _ = ready.send(Ok(()));
+                log::info!(target: "yu-android", "[sound] 音频流就绪: SDL stream 48000Hz 2ch s16");
+
+                let samples = CHUNK_FRAMES * CHANNELS;
+                let mut scratch = vec![0.0f32; samples];
+                let mut out = vec![0i16; samples];
+                let mut was_paused = false;
+                while shared.running.load(Ordering::Acquire) {
+                    let stream = STREAM.load(Ordering::Acquire);
+                    if stream.is_null() {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    if OUTPUT_PAUSED.load(Ordering::Acquire) {
+                        if !was_paused {
+                            was_paused = true;
+                            shared.ring.discard_all();
+                            shared.producer_active.store(false, Ordering::Release);
+                            unsafe {
+                                SDL_ClearAudioStream(stream);
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    was_paused = false;
+                    let queued = unsafe { SDL_GetAudioStreamQueued(stream) };
+                    if queued < 0 {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    if (queued as usize) >= TARGET_BYTES {
+                        std::thread::sleep(Duration::from_millis(3));
+                        continue;
+                    }
+                    let level = shared.ring.level();
+                    let take = shared.ring.pop_into(&mut scratch[..samples]);
+                    if shared.producer_active.load(Ordering::Relaxed) {
+                        shared.stats.on_block(samples, take, level);
+                        if take < samples {
+                            shared.underrun.store(true, Ordering::Relaxed);
+                        }
+                    } else {
+                        shared.stats.on_idle_block(samples);
+                    }
+                    for (i, slot) in out.iter_mut().enumerate() {
+                        let v = if i < take { scratch[i] } else { 0.0 };
+                        *slot = (v.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+                    }
+                    note_first_audio(&shared.first, &scratch[..take]);
+                    unsafe {
+                        SDL_PutAudioStreamData(
+                            stream,
+                            out.as_ptr().cast::<c_void>(),
+                            (samples * 2) as i32,
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+                log::info!(target: "yu-android", "[sound] 音频输出线程退出");
+            })
+            .expect("spawn audio thread")
+    }
+}
+
+#[cfg(target_os = "horizon")]
+fn spawn_audio_thread(
+    shared: Shared,
+    force_rate: Option<u32>,
+    ready: std::sync::mpsc::Sender<Result<(), String>>,
+) -> JoinHandle<()> {
+    horizon_output::spawn_audio_thread(shared, force_rate, ready)
+}
+
+/// 设置 Horizon 输出用的 SDL 音频流(C 壳在初始化会话前调用)。
+#[cfg(target_os = "horizon")]
+pub fn set_output_stream(stream: *mut std::ffi::c_void) {
+    horizon_output::set_stream(stream);
 }
 
 impl Shared {
@@ -1042,8 +1200,8 @@ fn spawn_audio_thread(
     shared: Shared,
     force_rate: Option<u32>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
-) {
-    let _ = std::thread::Builder::new()
+) -> JoinHandle<()> {
+    let handle = std::thread::Builder::new()
         .name("yu-audio-out".to_string())
         .spawn(move || {
             raise_thread_priority();
@@ -1112,7 +1270,9 @@ fn spawn_audio_thread(
             }
             drop(stream);
             log::info!(target: "yu-android", "[sound] 音频监督线程退出");
-        });
+        })
+        .expect("spawn audio thread");
+    handle
 }
 
 // ---------------------------------------------------------------- mixer 线程
@@ -1121,8 +1281,8 @@ fn spawn_audio_thread(
 ///
 /// 只有这里调用 `render_and_advance`,所以「渲染用的位置」与「推进后的位置」
 /// 是同一次调用的前后态,不会被并发的消费侧打断(这是早期 bug 的教训)。
-fn spawn_mixer(shared: Shared) {
-    let _ = std::thread::Builder::new()
+fn spawn_mixer(shared: Shared) -> JoinHandle<()> {
+    let handle = std::thread::Builder::new()
         .name("yu-audio-mix".to_string())
         .spawn(move || {
             // 普通优先级会被渲染/VM 线程抢占;安卓上必须显式提到音频优先级,
@@ -1270,7 +1430,9 @@ fn spawn_mixer(shared: Shared) {
                 shared.ring.push(&scratch[..samples]);
                 shared.producer_active.store(true, Ordering::Release);
             }
-        });
+        })
+        .expect("spawn mixer thread");
+    handle
 }
 
 /// 把当前线程提到 Android 的音频优先级(`THREAD_PRIORITY_AUDIO = -16`)。

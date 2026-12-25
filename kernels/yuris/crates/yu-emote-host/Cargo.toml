@@ -7,7 +7,6 @@ description = "YU-RIS E-mote host adapter over yu-emote (Serica runtime)"
 
 [dependencies]
 log = "0.4"
-wgpu = "30.0.1"
 yu-emote = { path = "../../yu-emote" }
 yu-format = { path = "../yu-format" }
 yu-gfx = { path = "../yu-gfx" }
@@ -15,3 +14,11 @@ yu-log = { path = "../yu-log" }
 yu-render-core = { path = "../yu-render/core" }
 yu-rt = { path = "../yu-rt" }
 yu-vfs = { path = "../yu-vfs" }
+
+# Switch(horizon): 只启用 Vulkan 后端;默认特性里的 gles 会牵入
+# wayland-sys/khronos-egl/libloading(dlopen),Horizon 没有 dlopen 会链接失败。
+[target.'cfg(target_os = "horizon")'.dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
+
+[target.'cfg(not(target_os = "horizon"))'.dependencies]
+wgpu = "30.0.1"

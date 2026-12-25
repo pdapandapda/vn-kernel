@@ -321,6 +321,13 @@ pub struct EngineOptions {
     /// 运行都额外构造一整套 `SoftRenderer`(独立 `TextureStore`,会重复解码
     /// 资产)。需要 A/B 时显式 `--reconcile` 打开。
     pub reconcile: bool,
+    /// 宿主逐帧消费 CPU RGBA(无 GPU 零拷贝上屏能力时打开)。
+    ///
+    /// wgpu 后端默认走 streaming 路径:屏幕纹理留给宿主直接采样,不在每帧
+    /// 做 GPU→CPU 读回(只有帧内 `:/W0/` 兜底需要才读),返回的
+    /// `last_surface` 可能滞后甚至只是全黑占位。像 Switch 这样只能
+    /// `frame_rgba` 上传纹理上屏的宿主必须打开本项,每帧走精确读回。
+    pub cpu_frames: bool,
     /// 存档根重定向(P4 M-C)。`None` = 工程根下 `save/`(只读观察:
     /// SAVE 刷盘与 FILEACT 落盘一律拒绝,保护语料目录);`Some(dir)` =
     /// 用例/服务注入的可写根(存档域宿主在该目录下允许 FILEACT 落盘;
@@ -434,6 +441,7 @@ impl Default for EngineOptions {
             os_sound: true,
             media_readonly: false,
             reconcile: false,
+            cpu_frames: false,
             save_root: None,
             math3d_position_scale: None,
             gpu_context: None,
@@ -706,6 +714,8 @@ enum Renderer {
         check: Option<SoftRenderer>,
         /// 是否要求对账(`--backend wgpu` 默认 true)。
         configured: bool,
+        /// 宿主逐帧消费 CPU 像素(见 [`EngineOptions::cpu_frames`])。
+        cpu_frames: bool,
     },
 }
 
@@ -1070,13 +1080,16 @@ impl Renderer {
                 Ok((out.surface, Arc::new(out.report), None))
             }
             Renderer::Wgpu {
-                renderer, check, ..
+                renderer,
+                check,
+                cpu_frames,
+                ..
             } => {
                 let wgpu_externals = match externals {
                     Some(RenderExternal::Wgpu(textures)) => Some(*textures),
                     _ => None,
                 };
-                if check.is_none() {
+                if check.is_none() && !*cpu_frames {
                     // 流式呈现(桌面宿主常驻路径):读回异步一帧滞后,不再
                     // 每帧同步等 GPU;屏幕纹理经 `Engine::screen_texture`
                     // 由宿主直接采样(省掉读回 CPU → 再整帧上传的两次拷贝)。
@@ -1372,6 +1385,7 @@ impl Engine {
                     renderer: Box::new(wgpu),
                     check,
                     configured,
+                    cpu_frames: opts.cpu_frames,
                 }
             }
         };

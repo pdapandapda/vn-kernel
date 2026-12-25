@@ -18,6 +18,7 @@ members = [
     "crates/yu-platform/host-disk",
     "crates/yu-platform/host-wasm",
     "crates/yu-platform/host-android",
+    "crates/yu-platform/host-switch",
     "crates/yu-platform/host-ios",
     "crates/yu-platform/movie-plmpeg",
     "crates/yu-platform/movie-android",
@@ -41,6 +42,15 @@ flate2 = "1"
 # 算坏的问题(上游 0.2.10 未修)。只改 third_party/swash 内的算法,不改 API。
 [patch.crates-io]
 swash = { path = "third_party/swash" }
+# Switch(horizon) GPU 合成支持:上游 wgpu 30 的 wgpu-core 只在
+# windows/linux/android/freebsd 上引入 wgpu-hal(wgpu-core-deps-windows-linux-android),
+# horizon 只剩 noop 后端;这里给三份 crate 打补丁:target cfg 加入 horizon,
+# 并让 wgpu-hal 的 Vulkan 后端在 horizon 上直接使用静态链接的 libvulkan.a
+# (无 dlopen/libvulkan.so)。补丁源在 tools/switch/patches/。
+wgpu = { path = "tools/switch/patches/wgpu-30.0.1" }
+wgpu-core = { path = "tools/switch/patches/wgpu-core-30.0.1" }
+wgpu-core-deps-windows-linux-android = { path = "tools/switch/patches/wgpu-core-deps-windows-linux-android-30.0.1" }
+wgpu-hal = { path = "tools/switch/patches/wgpu-hal-30.0.1" }
 
 # 本机 MSVC 环境下 libz-sys 的 vendored zlib 在 dev/test 档带 `-Z7` 编译时
 # 触发 cl D8050(无法执行 c1.dll:未能将命令行放入调试记录中);该包是

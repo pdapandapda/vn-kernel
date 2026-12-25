@@ -1,0 +1,15 @@
+[package]
+name = "yu-host-switch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Nintendo Switch (Horizon) host: soft-frame session C ABI for the libnx/SDL3 shell"
+
+[lib]
+name = "yu_host_switch"
+path = "src/lib.rs"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+log = "0.4"
+yu-host-android = { path = "../host-android" }

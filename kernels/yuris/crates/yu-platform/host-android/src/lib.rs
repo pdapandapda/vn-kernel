@@ -728,6 +728,11 @@ pub struct RunConfig {
     /// 缺省 = `save_root/.movie-cache`;Android 壳传 `getCacheDir()`,避免让
     /// 影片临时文件出现在用户可见的游戏/存档目录。
     pub cache_dir: Option<PathBuf>,
+    /// 宿主逐帧消费 CPU RGBA(JSON `cpu_frames`;Switch 壳为 true)。
+    ///
+    /// false(缺省)= wgpu 走 streaming 零拷贝上屏;true = 每帧精确读回
+    /// 当帧像素给 `frame_rgba`/`frame_pixels`(见 `EngineOptions::cpu_frames`)。
+    pub cpu_frames: bool,
     /// 渲染/诊断运行参数(与桌面 `EngineOptions.tuning` 同一份结构)。
     ///
     /// JSON 键与 CLI 旗标同名:`prefetch` `prefetch_mb` `asset_cache_mb`
@@ -768,6 +773,7 @@ impl Default for RunConfig {
             record_events: false,
             backend: Backend::Soft,
             gpu_backend: GpuBackend::Auto,
+            cpu_frames: false,
             log_file: None,
             log_level: LogLevel::Info,
             audio_capture_ms: 0,
@@ -875,6 +881,9 @@ impl RunConfig {
             if !v.trim().is_empty() {
                 config.gpu_backend = GpuBackend::parse(v)?;
             }
+        }
+        if let Some(v) = object.get("cpu_frames").and_then(|v| v.as_bool()) {
+            config.cpu_frames = v;
         }
         if let Some(v) = object.get("audio_capture_ms").and_then(|v| v.as_u64()) {
             config.audio_capture_ms = v.min(u64::from(u32::MAX)) as u32;
@@ -1177,8 +1186,12 @@ fn create_gpu_context(gpu_backend: GpuBackend) -> Result<yu_backend_wgpu::GpuCon
         let options = DeviceOptions {
             backends: Some(backends),
             // GLES 建窗口 surface 必须能从 instance 取到 display handle;
-            // Android 是零大小标记,构造完全安全。
+            // Android 是零大小标记,构造完全安全。Switch(horizon) 走离屏
+            // Vulkan 合成,不需要 display。
+            #[cfg(target_os = "android")]
             display: Some(yu_backend_wgpu::AndroidNdkDisplay),
+            #[cfg(not(target_os = "android"))]
+            display: None,
             ..DeviceOptions::default()
         };
         log_line("gpu", "creating instance/adapter/device...");
@@ -1443,6 +1456,7 @@ pub fn start_engine(
         translate,
         backend,
         gpu_backend,
+        cpu_frames,
         os_sound,
         audio_output,
         screen_color,
@@ -1634,6 +1648,7 @@ pub fn start_engine(
     let mut options = EngineOptions {
         backend: chosen_backend,
         gpu_context,
+        cpu_frames,
         entry: entry.clone(),
         // 长跑宿主:首帧前预热字体,避免第一次文本场景的枚举停顿。
         warm_text: true,

@@ -29,3 +29,7 @@ frontend/switch/vnrun.nro
 frontend/switch/vnrun.elf
 frontend/switch/vnrun.nacp
 frontend/switch/vnrun.map
+
+# yuris Switch 交叉编译产物
+kernels/yuris/target-switch/
+kernels/yuris/tools/switch/runtime/build/

@@ -179,7 +179,12 @@ impl GpuBackend {
         {
             Self::android_auto_ladder()
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_os = "horizon")]
+        {
+            // Switch 只编入 Vulkan 后端(mesa NVK),没有 GLES/Metal/DX12 可用。
+            vec![("vulkan", wgpu::Backends::VULKAN)]
+        }
+        #[cfg(not(any(target_os = "android", target_os = "horizon")))]
         {
             vec![("primary", wgpu::Backends::PRIMARY)]
         }
@@ -264,6 +269,12 @@ impl GpuContext {
         let backends = options.backends.unwrap_or(wgpu::Backends::PRIMARY);
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = backends;
+        #[cfg(target_os = "horizon")]
+        {
+            // mesa NVK 自报 conformance_version=0(非合规实现),wgpu 默认会把
+            // 这类 adapter 藏起来;Switch 上只有 NVK 可用,显式放行。
+            descriptor.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
+        }
         if let Some(display) = options.display {
             descriptor = descriptor.with_display_handle(Box::new(display));
         }

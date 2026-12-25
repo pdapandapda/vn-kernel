@@ -157,6 +157,29 @@ fn main() {
         .define("SERICA_GLES", "OFF")
         .define("CMAKE_BUILD_TYPE", build_type)
         .profile(build_type);
+    let is_horizon = target_os == "horizon";
+    if is_horizon {
+        // Nintendo Switch (devkitA64 newlib): cross-compile Serica and the
+        // C ABI bridge with the same aarch64-none-elf toolchain that links
+        // the final NRO (host g++ objects would reference glibc/libstdc++).
+        let devkitpro = env::var("DEVKITPRO").unwrap_or_else(|_| "/opt/devkitpro".to_owned());
+        let bin = PathBuf::from(&devkitpro).join("devkitA64/bin");
+        let cc = bin.join("aarch64-none-elf-gcc");
+        let cxx = bin.join("aarch64-none-elf-g++");
+        cmake
+            .define("CMAKE_SYSTEM_NAME", "Generic")
+            .define("CMAKE_TRY_COMPILE_TARGET_TYPE", "STATIC_LIBRARY")
+            .define("CMAKE_C_COMPILER", &cc)
+            .define("CMAKE_CXX_COMPILER", &cxx)
+            .define(
+                "CMAKE_CXX_FLAGS",
+                "-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE",
+            )
+            .define(
+                "CMAKE_C_FLAGS",
+                "-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE",
+            );
+    }
     if is_android {
         // Android 上 Serica 静态链入宿主 so；公共 C++ API 的所有权与异常
         // 只在同一个 so 内跨 bridge/Serica，不涉及跨库 C++ ABI。
@@ -192,6 +215,15 @@ fn main() {
         .flag_if_supported("/utf-8")
         .flag_if_supported("/EHsc")
         .flag_if_supported("-fexceptions");
+    if is_horizon {
+        let devkitpro = env::var("DEVKITPRO").unwrap_or_else(|_| "/opt/devkitpro".to_owned());
+        bridge
+            .compiler(format!("{devkitpro}/devkitA64/bin/aarch64-none-elf-g++"))
+            .flag("-march=armv8-a+crc+crypto")
+            .flag("-mtune=cortex-a57")
+            .flag("-mtp=soft")
+            .flag("-fPIE");
+    }
     bridge.compile("serica_bridge");
 
     if is_android {

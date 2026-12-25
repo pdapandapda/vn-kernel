@@ -13,19 +13,21 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 jni = "0.21"
-# 音频输出:Android 上 cpal 走 oboe。
-cpal = "0.15"
 log = "0.4"
 yu-engine = { path = "../../yu-engine" }
 yu-backend-wgpu = { path = "../../yu-render/wgpu" }
 yu-render-core = { path = "../../yu-render/core" }
-wgpu = "30.0.1"
 bytemuck = { version = "1.25", features = ["derive"] }
 yu-font = { path = "../../yu-font" }
 yu-log = { path = "../../yu-log" }
 yu-rt = { path = "../../yu-rt" }
 yu-save = { path = "../../yu-save" }
 yu-sound = { path = "../../yu-sound" }
+
+# Desktop/iOS hosts use cpal; Android uses oboe and Switch (horizon) feeds
+# an SDL audio stream from the shell (see sound.rs horizon backend).
+[target.'cfg(all(not(target_os = "android"), not(target_os = "horizon")))'.dependencies]
+cpal = "0.15"
 
 [target.'cfg(target_os = "android")'.dependencies]
 # 低延迟输出:直接开 AAudio/OpenSL ES LowLatency 流(cpal 的 oboe 后端
@@ -47,3 +49,11 @@ ndk-context = "0.1"
 yu-movie-android = { path = "../movie-android" }
 # 系统栈不认的容器/编码(ASF/VC-1/WMA 等):FFmpeg 软解兜底。
 yu-movie-libav = { path = "../movie-libav" }
+
+# Switch(horizon): 只启用 Vulkan 后端;默认特性里的 gles 会牵入
+# wayland-sys/khronos-egl/libloading(dlopen),Horizon 没有 dlopen 会链接失败。
+[target.'cfg(target_os = "horizon")'.dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
+
+[target.'cfg(not(target_os = "horizon"))'.dependencies]
+wgpu = "30.0.1"
