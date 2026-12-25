@@ -301,6 +301,8 @@ struct VnrunConfig {
     std::string krkr_renderer = "auto";
     // siglus 在 Switch 上的渲染方式：deko3d（默认）/ vulkan（NVK）
     std::string siglus_renderer = "deko3d";
+    // yuris 在 Switch 上的合成后端：wgpu（NVK Vulkan GPU 合成，默认）/ soft（CPU）
+    std::string yuris_renderer = "wgpu";
 };
 static VnrunConfig g_vnrun_cfg;
 
@@ -308,6 +310,12 @@ static std::string NormalizeSiglusRenderer(const std::string &value)
 {
     if (value == "vulkan" || value == "vk") return "vulkan";
     return "deko3d";
+}
+
+static std::string NormalizeYurisRenderer(const std::string &value)
+{
+    if (value == "wgpu" || value == "vulkan" || value == "vk") return "wgpu";
+    return "soft";
 }
 
 static VnrunConfig LoadVnrunConfig()
@@ -332,6 +340,8 @@ static VnrunConfig LoadVnrunConfig()
                 cfg.krkr_renderer = v;
         } else if (strncmp(line, "siglus_renderer=", 16) == 0) {
             cfg.siglus_renderer = NormalizeSiglusRenderer(line + 16);
+        } else if (strncmp(line, "yuris_renderer=", 15) == 0) {
+            cfg.yuris_renderer = NormalizeYurisRenderer(line + 15);
         }
     }
     fclose(f);
@@ -344,9 +354,9 @@ static void SaveVnrunConfig(const VnrunConfig &cfg)
     mkdir("sdmc:/switch/vnrun", 0777);
     FILE *f = fopen("sdmc:/switch/vnrun/vnrun.ini", "wb");
     if (!f) return;
-    fprintf(f, "[vnrun]\nlast_target=%s\nkrkr_fps=%d\nkrkr_renderer=%s\nsiglus_renderer=%s\n",
+    fprintf(f, "[vnrun]\nlast_target=%s\nkrkr_fps=%d\nkrkr_renderer=%s\nsiglus_renderer=%s\nyuris_renderer=%s\n",
             cfg.last_target.c_str(), cfg.krkr_fps ? 1 : 0, cfg.krkr_renderer.c_str(),
-            cfg.siglus_renderer.c_str());
+            cfg.siglus_renderer.c_str(), NormalizeYurisRenderer(cfg.yuris_renderer).c_str());
     fclose(f);
 }
 
@@ -414,6 +424,11 @@ static bool ChainloadKernel(const std::string &id, const std::string &target_in,
             extra_args += " -render=" + g_vnrun_cfg.krkr_renderer;
     } else if (id == "siglus") {
         extra_args += " -render=" + NormalizeSiglusRenderer(g_vnrun_cfg.siglus_renderer);
+    } else if (id == "yuris") {
+        if (NormalizeYurisRenderer(g_vnrun_cfg.yuris_renderer) == "wgpu")
+            extra_args += " --backend=wgpu --gpu-backend=vulkan";
+        else
+            extra_args += " --backend=soft";
     }
     char argv[1600];
     std::snprintf(argv, sizeof(argv), "\"%s\" \"%s\"%s", nro.c_str(), target.c_str(),
@@ -482,6 +497,21 @@ static int SiglusRendererOptIndexOf(const std::string &value)
 {
     for (int i = 0; i < kSiglusRendererOptionCount; ++i)
         if (value == kSiglusRendererOptions[i].key) return i;
+    return 0;
+}
+
+// yuris 内核可选合成后端（Switch）：wgpu = NVK Vulkan GPU 合成，soft = CPU 软合成
+static const RendererOption kYurisRendererOptions[] = {
+    {"wgpu", "wgpu（Vulkan/NVK，推荐）", "GPU 合成：NVK Vulkan 后端（GPU 文本合成 + 每帧读回 SDL 上屏），约 25~35fps"},
+    {"soft", "soft（CPU）", "CPU 软合成：约 4~5fps，仅作对照/应急"},
+};
+static constexpr int kYurisRendererOptionCount =
+    int(sizeof(kYurisRendererOptions) / sizeof(kYurisRendererOptions[0]));
+
+static int YurisRendererOptIndexOf(const std::string &value)
+{
+    for (int i = 0; i < kYurisRendererOptionCount; ++i)
+        if (NormalizeYurisRenderer(value) == kYurisRendererOptions[i].key) return i;
     return 0;
 }
 
@@ -669,6 +699,7 @@ static int RunFrontend(int argc, char **argv)
     std::string kernel_settings_id;
     int renderer_idx = RendererOptIndexOf(g_vnrun_cfg.krkr_renderer);
     int siglus_renderer_idx = SiglusRendererOptIndexOf(g_vnrun_cfg.siglus_renderer);
+    int yuris_renderer_idx = YurisRendererOptIndexOf(g_vnrun_cfg.yuris_renderer);
 
     auto change_dir = [&](const std::string &next) {
         current_dir = NormalizeDir(next);
@@ -726,13 +757,14 @@ static int RunFrontend(int argc, char **argv)
             const KernelDesc *kd = FindKernel(kernel_settings_id);
             const bool is_krkr = (kernel_settings_id == "krkr");
             const bool is_siglus = (kernel_settings_id == "siglus");
+            const bool is_yuris = (kernel_settings_id == "yuris");
             if (can_act && (kDown & HidNpadButton_Plus)) { running = false; break; }
             if (can_act && (kDown & HidNpadButton_B)) {
                 cooldown = now + 180;
                 page = LauncherPage::Settings;
                 continue;
             }
-            if (is_krkr || is_siglus) {
+            if (is_krkr || is_siglus || is_yuris) {
                 if (is_krkr && can_act && (kDown & (HidNpadButton_AnyUp | HidNpadButton_AnyDown))) {
                     cooldown = now + 150;
                     kernel_settings_sel = (kernel_settings_sel == 0) ? 1 : 0;
@@ -751,6 +783,13 @@ static int RunFrontend(int argc, char **argv)
                     SaveVnrunConfig(g_vnrun_cfg);
                     LogLine("[vnrun] siglus renderer -> %s", g_vnrun_cfg.siglus_renderer.c_str());
                 };
+                auto cycle_yuris_renderer = [&](int delta) {
+                    yuris_renderer_idx = (yuris_renderer_idx + delta + kYurisRendererOptionCount) %
+                                         kYurisRendererOptionCount;
+                    g_vnrun_cfg.yuris_renderer = kYurisRendererOptions[yuris_renderer_idx].key;
+                    SaveVnrunConfig(g_vnrun_cfg);
+                    LogLine("[vnrun] yuris renderer -> %s", g_vnrun_cfg.yuris_renderer.c_str());
+                };
                 auto toggle_fps = [&]() {
                     g_vnrun_cfg.krkr_fps = !g_vnrun_cfg.krkr_fps;
                     SaveVnrunConfig(g_vnrun_cfg);
@@ -758,14 +797,16 @@ static int RunFrontend(int argc, char **argv)
                 };
                 if (can_act) {
                     if (kDown & (HidNpadButton_Right | HidNpadButton_A)) {
-                        if (is_siglus) cycle_siglus_renderer(1);
+                        if (is_yuris) cycle_yuris_renderer(1);
+                        else if (is_siglus) cycle_siglus_renderer(1);
                         else if (kernel_settings_sel == 0) cycle_renderer(1);
                         else toggle_fps();
                         cooldown = now + 180;
                         continue;
                     }
                     if (kDown & HidNpadButton_Left) {
-                        if (is_siglus) cycle_siglus_renderer(-1);
+                        if (is_yuris) cycle_yuris_renderer(-1);
+                        else if (is_siglus) cycle_siglus_renderer(-1);
                         else if (kernel_settings_sel == 0) cycle_renderer(-1);
                         else toggle_fps();
                         cooldown = now + 180;
@@ -778,7 +819,8 @@ static int RunFrontend(int argc, char **argv)
                     if (px >= 50.0f && px <= 1230.0f) {
                         if (py >= 140.0f && py <= 218.0f) {
                             kernel_settings_sel = 0;
-                            if (is_siglus) cycle_siglus_renderer(1);
+                            if (is_yuris) cycle_yuris_renderer(1);
+                            else if (is_siglus) cycle_siglus_renderer(1);
                             else cycle_renderer(1);
                             cooldown = now + 180;
                             continue;
@@ -852,6 +894,28 @@ static int RunFrontend(int argc, char **argv)
                 DrawText(renderer, font_sub,
                          "核内实际参数: -render=" + NormalizeSiglusRenderer(g_vnrun_cfg.siglus_renderer),
                          50.0f, 302.0f, SDL_Color{150, 162, 185, 255});
+            } else if (is_yuris) {
+                DrawText(renderer, font_sub, "修改即时保存到 sdmc:/switch/vnrun/vnrun.ini，启动时作为后缀指令传给 yuris",
+                         50.0f, 56.0f, SDL_Color{150, 162, 185, 255});
+                const float row_y = 140.0f;
+                const float row_h = 78.0f;
+                SDL_FRect card0{50.0f, row_y, 1180.0f, row_h};
+                SDL_SetRenderDrawColor(renderer, 58, 115, 215, 255);
+                SDL_RenderFillRect(renderer, &card0);
+                DrawText(renderer, font_item, "合成后端", 74.0f, row_y + 24.0f,
+                         SDL_Color{255, 255, 255, 255});
+                DrawText(renderer, font_item, kYurisRendererOptions[yuris_renderer_idx].label, 760.0f,
+                         row_y + 24.0f, SDL_Color{255, 255, 255, 255});
+                DrawText(renderer, font_sub,
+                         std::string("说明: ") + kYurisRendererOptions[yuris_renderer_idx].desc +
+                             "    （左 / 右 / A: 切换，点条目切换）",
+                         50.0f, 260.0f, SDL_Color{185, 198, 224, 255});
+                DrawText(renderer, font_sub,
+                         "核内实际参数: " +
+                             (NormalizeYurisRenderer(g_vnrun_cfg.yuris_renderer) == "wgpu"
+                                  ? std::string("--backend=wgpu --gpu-backend=vulkan")
+                                  : std::string("--backend=soft")),
+                         50.0f, 302.0f, SDL_Color{150, 162, 185, 255});
             } else {
                 DrawText(renderer, font_sub, "该内核目前没有可调节的设置项。", 74.0f, 150.0f,
                          SDL_Color{185, 198, 224, 255});
@@ -864,7 +928,7 @@ static int RunFrontend(int argc, char **argv)
             SDL_FRect kfooter{0, 650, 1280, 70};
             SDL_RenderFillRect(renderer, &kfooter);
             DrawText(renderer, font_sub,
-                     (is_krkr || is_siglus)
+                     (is_krkr || is_siglus || is_yuris)
                          ? "上 / 下: 选择  左 / 右 / A: 切换（点条目也可）  B: 返回设置   +: 退出"
                          : "B: 返回设置    +: 退出",
                      50.0f, 668.0f, SDL_Color{185, 198, 224, 255});
@@ -912,11 +976,13 @@ static int RunFrontend(int argc, char **argv)
                     renderer_idx = RendererOptIndexOf(g_vnrun_cfg.krkr_renderer);
                 if (kernel_settings_id == "siglus")
                     siglus_renderer_idx = SiglusRendererOptIndexOf(g_vnrun_cfg.siglus_renderer);
+                if (kernel_settings_id == "yuris")
+                    yuris_renderer_idx = YurisRendererOptIndexOf(g_vnrun_cfg.yuris_renderer);
                 page = LauncherPage::KernelSettings;
                 continue;
             }
             DrawText(renderer, font_title, "设置 / 内核状态", 50.0f, 22.0f, SDL_Color{240, 244, 255, 255});
-            DrawText(renderer, font_sub, "选择内核条目进入设置（krkr: FPS 开关 / 后端渲染模式；siglus: 渲染模式）",
+            DrawText(renderer, font_sub, "选择内核条目进入设置（krkr: FPS 开关 / 后端渲染模式；siglus: 渲染模式；yuris: 合成后端）",
                      50.0f, 56.0f, SDL_Color{150, 162, 185, 255});
             const float row_y0 = 110.0f, row_h = 78.0f;
             for (int i = 0; i < kKernelCount; ++i) {
@@ -943,6 +1009,10 @@ static int RunFrontend(int argc, char **argv)
                 } else if (std::string(k->id) == "siglus") {
                     DrawText(renderer, font_sub,
                              "渲染: " + std::string(kSiglusRendererOptions[siglus_renderer_idx].label),
+                             760.0f, y + 20.0f, SDL_Color{200, 220, 255, 255});
+                } else if (std::string(k->id) == "yuris") {
+                    DrawText(renderer, font_sub,
+                             "合成: " + std::string(kYurisRendererOptions[yuris_renderer_idx].label),
                              760.0f, y + 20.0f, SDL_Color{200, 220, 255, 255});
                 }
             }
