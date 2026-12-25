@@ -19,5 +19,6 @@ int  audio_voice_active(void);
 /* raw PCM injection for G20/012c movie playback (44.1kHz stereo S16) */
 void audio_movie_push(const int16_t *pcm, int frames);
 void audio_movie_clear(void);
+void audio_movie_end(void);
 
 #endif

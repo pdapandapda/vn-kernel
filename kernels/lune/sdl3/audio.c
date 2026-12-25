@@ -247,29 +247,53 @@ static int g_vp_mode[3] = {0,0,0};      /* 0 = default, 1 = custom volume */
 static int g_vp_vol[3] = {80,80,80};    /* attenuation percent while voice plays */
 static int g_chara_vol[8] = {70,70,70,70,70,70,70,70};
 static const float VP_DEFAULT[3] = {0.50f, 0.50f, 0.50f};
+
+/* The main loop feeds the audio stream once per frame, keeping only ~45ms
+   queued.  Scene transitions and asset decoding can block that thread for
+   hundreds of milliseconds, which underruns the device stream (audible
+   stutter/cut-outs).  A dedicated mixer thread keeps the stream filled while
+   the game thread loads/renders; all shared mixer state is protected by
+   g_lock.  Decoding (Ogg/pac reads) stays on the game thread outside the
+   lock so the mixer never waits on I/O. */
+static SDL_Mutex *g_lock;
+static SDL_Thread *g_mixer_thread;
+static SDL_AtomicInt g_mixer_run;
+static int g_movie_mode; /* main thread pushes movie PCM directly */
+
+#define AUDIO_LOCK() do { if (g_lock) SDL_LockMutex(g_lock); } while (0)
+#define AUDIO_UNLOCK() do { if (g_lock) SDL_UnlockMutex(g_lock); } while (0)
+
 void audio_set_user_volume(int idx, int vol100) {
     if (idx < 0 || idx > 3) return;
     if (vol100 < 0) vol100 = 0;
     if (vol100 > 100) vol100 = 100;
+    AUDIO_LOCK();
     g_vol_mul[idx] = (float)vol100 / 100.0f;
+    AUDIO_UNLOCK();
 }
 void audio_set_hse_on(const int on[8]) {
     if (!on) return;
+    AUDIO_LOCK();
     for (int i = 0; i < 8; i++) g_hse_on[i] = on[i] ? 1 : 0;
+    AUDIO_UNLOCK();
 }
 void audio_set_vp_cfg(const int mode[3], const int vol[3]) {
+    AUDIO_LOCK();
     if (mode) for (int i = 0; i < 3; i++) g_vp_mode[i] = mode[i] ? 1 : 0;
     if (vol) for (int i = 0; i < 3; i++) {
         int v = vol[i]; if (v < 0) v = 0; if (v > 100) v = 100;
         g_vp_vol[i] = v;
     }
+    AUDIO_UNLOCK();
 }
 void audio_set_chara_vol(const int vol[8]) {
     if (!vol) return;
+    AUDIO_LOCK();
     for (int i = 0; i < 8; i++) {
         int v = vol[i]; if (v < 0) v = 0; if (v > 100) v = 100;
         g_chara_vol[i] = v;
     }
+    AUDIO_UNLOCK();
 }
 static int hse_category(const char *name) {
     if (!name || (name[0] != 'S' && name[0] != 's') ||
@@ -345,11 +369,17 @@ static void chan_stop_all(Chan *arr, int n) {
     for (int i = 0; i < n; i++) chan_clear(&arr[i]);
 }
 
-static void bgm_stop(void) {
+static void bgm_stop_locked(void) {
     free(g_bgm_blob);
     g_bgm_blob = NULL;
     g_bgm_bytes = 0; g_bgm_loop_bytes = 0; g_bgm_pos_bytes = 0;
     g_bgm_on = 0; g_bgm_name[0] = 0;
+}
+
+static void bgm_stop(void) {
+    AUDIO_LOCK();
+    bgm_stop_locked();
+    AUDIO_UNLOCK();
 }
 
 /* search list of pacs for entry, decode and return pcm */
@@ -369,7 +399,10 @@ static int16_t *load_named(SndPac **pacs, int np, const char *name, size_t *fram
 }
 
 static void bgm_play(const char *name) {
-    if (g_bgm_on && ci_ncmp(g_bgm_name, name, 31) == 0) return; /* same track keeps playing */
+    AUDIO_LOCK();
+    int same = g_bgm_on && ci_ncmp(g_bgm_name, name, 31) == 0;
+    AUDIO_UNLOCK();
+    if (same) return; /* same track keeps playing */
     int idx = pac_find(&g_mus, name);
     if (idx < 0) { if (g_trace) lune_logf("[audio] missing BGM %s\n", name); return; }
     size_t len = 0;
@@ -381,16 +414,19 @@ static void bgm_play(const char *name) {
     size_t avail = len - 9;
     if (data_b == 0 || data_b > avail) data_b = (uint32_t)avail;
     data_b &= ~3u;
-    bgm_stop();
+    size_t loop_bytes = (loop_b > 0 && loop_b < data_b) ? (loop_b & ~3u) : 0;
+    AUDIO_LOCK();
+    bgm_stop_locked();
     g_bgm_blob = blob;
     g_bgm_bytes = data_b;
-    g_bgm_loop_bytes = (loop_b > 0 && loop_b < data_b) ? (loop_b & ~3u) : 0;
+    g_bgm_loop_bytes = loop_bytes;
     g_bgm_pos_bytes = 0;
     g_bgm_on = 1;
     snprintf(g_bgm_name, sizeof(g_bgm_name), "%s", name);
+    AUDIO_UNLOCK();
     if (g_trace) {
         lune_logf("[audio] BGM %s data=%zu bytes (%.1fs) loop=%zu\n",
-                name, g_bgm_bytes, (double)g_bgm_bytes / (OUT_RATE * 4.0), g_bgm_loop_bytes);
+                name, (size_t)data_b, (double)data_b / (OUT_RATE * 4.0), loop_bytes);
     }
 }
 
@@ -441,20 +477,21 @@ static void pcm_cache_clear(void) {
     }
 }
 
-/* return cached decoded PCM for name, decoding from the given pac order on
-   miss; returns NULL if missing or no cache slot can be freed */
-static PcmEnt *pcm_get(SndPac **pacs, int np, const char *name) {
+/* caller must hold g_lock */
+static PcmEnt *pcm_find_locked(const char *name) {
     for (int i = 0; i < PCM_CACHE_MAX; i++) {
         if (g_pcm[i].used && ci_ncmp(g_pcm[i].name, name, 31) == 0) {
             g_pcm[i].last = ++g_pcm_seq;
             return &g_pcm[i];
         }
     }
-    size_t frames = 0;
-    int16_t *pcm = load_named(pacs, np, name, &frames);
-    if (!pcm || frames == 0) { free(pcm); return NULL; }
+    return NULL;
+}
+
+/* caller must hold g_lock; takes ownership of pcm on success */
+static PcmEnt *pcm_insert_locked(const char *name, int16_t *pcm, size_t frames) {
     int slot = pcm_pick_slot(-1);
-    if (slot < 0) { free(pcm); return NULL; }
+    if (slot < 0) return NULL;
     PcmEnt *e = &g_pcm[slot];
     if (e->used) { free(e->pcm); memset(e, 0, sizeof(*e)); }
     e->used = 1;
@@ -466,6 +503,28 @@ static PcmEnt *pcm_get(SndPac **pacs, int np, const char *name) {
     e->last = ++g_pcm_seq;
     pcm_cache_trim(slot);
     return e;
+}
+
+/* caller must hold g_lock */
+static void chan_start_voice_locked(PcmEnt *ce, float extra) {
+    ce->refs++;
+    chan_clear(&g_voice);
+    g_voice.ce = ce;
+    g_voice.pcm = ce->pcm; g_voice.frames = ce->frames; g_voice.pos = 0;
+    g_voice.active = 1; g_voice.cat = 0; g_voice.extra = extra;
+}
+
+/* caller must hold g_lock */
+static void chan_start_se_locked(PcmEnt *ce, int cat, float extra) {
+    ce->refs++;
+    Chan *slot = NULL;
+    for (int i = 0; i < MAX_SE; i++) if (!g_se_ch[i].active) { slot = &g_se_ch[i]; break; }
+    if (!slot) slot = &g_se_ch[0];
+    if (slot->ce) chan_clear(slot);
+    else { slot->frames = 0; slot->pos = 0; slot->active = 0; }
+    slot->ce = ce;
+    slot->pcm = ce->pcm; slot->frames = ce->frames; slot->pos = 0;
+    slot->active = 1; slot->cat = cat; slot->extra = extra;
 }
 
 static void se_play(const char *name, int is_voice, int generic) {
@@ -480,76 +539,108 @@ static void se_play(const char *name, int is_voice, int generic) {
         order[np++] = &g_se; order[np++] = &g_sse;
         order[np++] = &g_vic; order[np++] = &g_vic2;
     }
-    PcmEnt *ce = pcm_get(order, np, name);
-    if (!ce) {
-        if (g_trace) lune_logf("[audio] missing %s %s\n", is_voice ? "VOICE" : "SE", name);
-        return;
-    }
-    if (g_trace) {
-        lune_logf("[audio] %s %s frames=%zu (%.2fs)%s\n",
-                is_voice ? "VOICE" : "SE", name, ce->frames,
-                (double)ce->frames / OUT_RATE, ce->refs > 0 ? " [cached]" : "");
-    }
     int cat = 0;
-    int is_hse = 0;
     float extra = 1.0f;
     int ci = voice_char_index(name);
-    if (is_voice) {
-        if (ci >= 0) extra = (float)g_chara_vol[ci] / 100.0f;
-    } else if (generic) {
-        cat = 2; /* background voice (c01a_name / c01a_title / c01a_bland) */
-        if (ci >= 0) extra = (float)g_chara_vol[ci] / 100.0f;
+    if (is_voice || generic) {
+        if (ci >= 0) {
+            AUDIO_LOCK();
+            extra = (float)g_chara_vol[ci] / 100.0f;
+            AUDIO_UNLOCK();
+        }
+        if (generic) cat = 2; /* background voice (c01a_name / c01a_title / c01a_bland) */
     } else {
         int hc = hse_category(name);
         if (hc >= 0) {
-            if (!g_hse_on[hc]) {
+            int hse_on;
+            AUDIO_LOCK();
+            hse_on = g_hse_on[hc];
+            AUDIO_UNLOCK();
+            if (!hse_on) {
                 if (g_trace) lune_logf("[audio] HSE suppressed cat=%d %s\n", hc, name);
                 return;
             }
             cat = 1;
-            is_hse = 1;
         }
     }
-    (void)is_hse;
-    ce->refs++;
-    if (is_voice) {
-        chan_clear(&g_voice);
-        g_voice.ce = ce;
-        g_voice.pcm = ce->pcm; g_voice.frames = ce->frames; g_voice.pos = 0;
-        g_voice.active = 1; g_voice.cat = 0; g_voice.extra = extra;
+    AUDIO_LOCK();
+    PcmEnt *ce = pcm_find_locked(name);
+    if (ce) {
+        if (is_voice) chan_start_voice_locked(ce, extra);
+        else chan_start_se_locked(ce, cat, extra);
+        size_t cframes = ce->frames;
+        int refs = ce->refs;
+        AUDIO_UNLOCK();
+        if (g_trace) {
+            lune_logf("[audio] %s %s frames=%zu (%.2fs)%s\n",
+                    is_voice ? "VOICE" : "SE", name, cframes,
+                    (double)cframes / OUT_RATE, refs > 1 ? " [cached]" : "");
+        }
+        return;
+    }
+    AUDIO_UNLOCK();
+    size_t frames = 0;
+    int16_t *pcm = load_named(order, np, name, &frames);
+    if (!pcm || frames == 0) {
+        free(pcm);
+        if (g_trace) lune_logf("[audio] missing %s %s\n", is_voice ? "VOICE" : "SE", name);
+        return;
+    }
+    AUDIO_LOCK();
+    PcmEnt *ce2 = pcm_find_locked(name);
+    if (ce2) {
+        free(pcm);
+        ce = ce2;
     } else {
-        Chan *slot = NULL;
-        for (int i = 0; i < MAX_SE; i++) if (!g_se_ch[i].active) { slot = &g_se_ch[i]; break; }
-        if (!slot) slot = &g_se_ch[0];
-        if (slot->ce) chan_clear(slot);
-        else { slot->frames = 0; slot->pos = 0; slot->active = 0; }
-        slot->ce = ce;
-        slot->pcm = ce->pcm; slot->frames = ce->frames; slot->pos = 0;
-        slot->active = 1; slot->cat = cat; slot->extra = extra;
+        ce = pcm_insert_locked(name, pcm, frames);
+        if (!ce) { AUDIO_UNLOCK(); free(pcm); return; }
+    }
+    if (is_voice) chan_start_voice_locked(ce, extra);
+    else chan_start_se_locked(ce, cat, extra);
+    size_t cframes = ce->frames;
+    int refs = ce->refs;
+    AUDIO_UNLOCK();
+    if (g_trace) {
+        lune_logf("[audio] %s %s frames=%zu (%.2fs)%s\n",
+                is_voice ? "VOICE" : "SE", name, cframes,
+                (double)cframes / OUT_RATE, refs > 1 ? " [cached]" : "");
     }
 }
 
-int audio_voice_active(void) { return g_voice.active ? 1 : 0; }
+int audio_voice_active(void) {
+    AUDIO_LOCK();
+    int active = g_voice.active ? 1 : 0;
+    AUDIO_UNLOCK();
+    return active;
+}
 
 const char *audio_bgm_name(void) {
     return g_bgm_on ? g_bgm_name : "";
 }
 
 uint64_t audio_bgm_pos_frames(void) {
-    return g_bgm_on ? (uint64_t)(g_bgm_pos_bytes / 4) : 0;
+    AUDIO_LOCK();
+    uint64_t frames = g_bgm_on ? (uint64_t)(g_bgm_pos_bytes / 4) : 0;
+    AUDIO_UNLOCK();
+    return frames;
 }
 
 void audio_restore_bgm(const char *name, uint64_t pos_frames) {
+    AUDIO_LOCK();
     chan_stop_all(g_se_ch, MAX_SE);
     chan_clear(&g_voice);
+    int same = name && *name && g_bgm_on && ci_ncmp(g_bgm_name, name, 31) == 0;
+    AUDIO_UNLOCK();
     if (!name || !*name) { bgm_stop(); return; }
-    if (!(g_bgm_on && ci_ncmp(g_bgm_name, name, 31) == 0)) bgm_play(name);
+    if (!same) bgm_play(name);
+    AUDIO_LOCK();
     if (g_bgm_on) {
         size_t total = g_bgm_bytes / 4;
         size_t p = (size_t)pos_frames;
         if (p >= total) p = 0;
         g_bgm_pos_bytes = p * 4;
     }
+    AUDIO_UNLOCK();
 }
 
 void audio_on_sound(int kind, const char *name, int arg) {
@@ -567,19 +658,25 @@ void audio_on_sound(int kind, const char *name, int arg) {
         if (name && *name) se_play(name, 0, 1);
         break;
     case SND_SE_STOP:
+        AUDIO_LOCK();
         chan_stop_all(g_se_ch, MAX_SE);
+        AUDIO_UNLOCK();
         break;
     case SND_VOICE_PLAY:
         if (name && *name) se_play(name, 1, 0);
         break;
     case SND_VOICE_STOP:
+        AUDIO_LOCK();
         chan_clear(&g_voice);
+        AUDIO_UNLOCK();
         break;
     case SND_VOLUME: {
         float v = (float)arg / 10000.0f;
         if (v < 0.0f) v = 0.0f;
         if (v > 1.0f) v = 1.0f;
+        AUDIO_LOCK();
         g_bgm_gain = v;
+        AUDIO_UNLOCK();
         break;
     }
     default:
@@ -655,8 +752,9 @@ static void mix_frames(int16_t *out, int frames) {
     }
 }
 
-void audio_pump(void) {
-    if (!g_stream) return;
+/* caller must hold g_lock */
+static void pump_locked(void) {
+    if (!g_stream || g_movie_mode) return;
     int queued = SDL_GetAudioStreamQueued(g_stream);
     /* Keep only ~45ms of PCM queued ahead of the device.  The old 0.5s
        look-ahead meant a sound triggered now (menu click, SE, voice) was
@@ -674,15 +772,40 @@ void audio_pump(void) {
     }
 }
 
-/* G20/012c movie audio: raw 44.1k stereo S16 frames are fed straight to
-   the device stream while the blocking movie player runs (the normal game
-   mixer is not pumped during playback). */
+void audio_pump(void) {
+    AUDIO_LOCK();
+    pump_locked();
+    AUDIO_UNLOCK();
+}
+
+static int SDLCALL audio_pump_thread(void *data) {
+    (void)data;
+    while (SDL_GetAtomicInt(&g_mixer_run)) {
+        audio_pump();
+        SDL_Delay(5);
+    }
+    return 0;
+}
+
+/* G20/012c movie audio: raw 44.1k stereo S16 frames are fed straight to the
+   device stream while the blocking movie player runs (the normal game
+   mixer is suspended during playback via g_movie_mode). */
 void audio_movie_push(const int16_t *pcm, int frames) {
-    if (!g_stream || !pcm || frames <= 0) return;
-    SDL_PutAudioStreamData(g_stream, pcm, frames * 2 * (int)sizeof(int16_t));
+    if (!pcm || frames <= 0) return;
+    AUDIO_LOCK();
+    if (g_stream) SDL_PutAudioStreamData(g_stream, pcm, frames * 2 * (int)sizeof(int16_t));
+    AUDIO_UNLOCK();
 }
 void audio_movie_clear(void) {
+    AUDIO_LOCK();
+    g_movie_mode = 1;
     if (g_stream) SDL_ClearAudioStream(g_stream);
+    AUDIO_UNLOCK();
+}
+void audio_movie_end(void) {
+    AUDIO_LOCK();
+    g_movie_mode = 0;
+    AUDIO_UNLOCK();
 }
 
 /* ------------------------------------------------------------------ */
@@ -693,6 +816,8 @@ int audio_init(const char *srp_pac_path) {
     g_stat = getenv("SIM_AUDIO_STAT") != NULL;
     { const char *dp = getenv("SIM_AUDIO_DUMP"); if (dp && *dp) g_dump = fopen(dp, "wb"); }
     (void)srp_pac_path;
+    if (!g_lock) g_lock = SDL_CreateMutex();
+    SDL_SetAtomicInt(&g_mixer_run, 0);
     char path[1200];
     if (patch_resolve("mus.pac", path, sizeof(path))) pac_open(&g_mus, path);
     if (patch_resolve("se.pac", path, sizeof(path))) pac_open(&g_se, path);
@@ -712,6 +837,13 @@ int audio_init(const char *srp_pac_path) {
     if (g_stream) {
         SDL_ResumeAudioStreamDevice(g_stream);
         if (g_trace) lune_logf("[audio] output %d Hz stereo s16\n", OUT_RATE);
+        SDL_SetAtomicInt(&g_mixer_run, 1);
+        g_mixer_thread = SDL_CreateThread(audio_pump_thread, "lune-audio", NULL);
+        if (!g_mixer_thread) {
+            lune_logf("[audio] mixer thread failed: %s\n", SDL_GetError());
+        } else if (g_trace) {
+            lune_logf("[audio] mixer thread started\n");
+        }
     } else {
         lune_logf("[audio] no playback device: %s\n", SDL_GetError());
     }
@@ -719,16 +851,24 @@ int audio_init(const char *srp_pac_path) {
 }
 
 void audio_shutdown(void) {
+    if (g_mixer_thread) {
+        SDL_SetAtomicInt(&g_mixer_run, 0);
+        SDL_WaitThread(g_mixer_thread, NULL);
+        g_mixer_thread = NULL;
+    }
+    AUDIO_LOCK();
     if (g_stat) {
         lune_logf("[audio] mixed %llu frames peak=%d\n",
                 (unsigned long long)g_mix_frames, g_peak);
     }
-    bgm_stop();
+    bgm_stop_locked();
     chan_clear(&g_voice);
     chan_stop_all(g_se_ch, MAX_SE);
     pcm_cache_clear();
     if (g_dump) { fclose(g_dump); g_dump = NULL; }
     if (g_stream) { SDL_DestroyAudioStream(g_stream); g_stream = NULL; }
+    AUDIO_UNLOCK();
     pac_close(&g_mus); pac_close(&g_se); pac_close(&g_sse);
     pac_close(&g_vic); pac_close(&g_vic2);
+    if (g_lock) { SDL_DestroyMutex(g_lock); g_lock = NULL; }
 }

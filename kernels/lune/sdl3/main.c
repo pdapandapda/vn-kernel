@@ -5513,6 +5513,7 @@ static void movie_play_modal(const char *name) {
         SDL_Delay(2);
     }
     if (skipped) audio_movie_clear();
+    audio_movie_end();
     if (getenv("SIM_TRACE"))
         lune_logf("[movie] done %s shown=%d skipped=%d elapsed=%.2fs\n",
                 name, frames_shown, skipped, (double)(SDL_GetTicks() - t0) / 1000.0);
