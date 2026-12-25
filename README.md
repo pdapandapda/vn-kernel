@@ -150,8 +150,17 @@ make siglus     # build/lib/libsiglus_kernel.so + siglus_engine
 make artemis    # build/lib/libartemis_kernel.so + artemis-linux
 make krkr-exe   # 独立可执行版 kernels/krkr/build-linux-exe/krkrsdl3
 make sync-upstream           # 从 GitHub 拉取全部上游更新（git subtree pull）
-sudo make install            # 装到 /usr/local/bin/vnrun + /usr/local/bin/Res + /usr/local/lib/vn-kernel/
+make install                 # 装到 /usr/local/bin/vnrun + /usr/local/bin/Res + /usr/local/lib/vn-kernel/
 ```
+
+**权限约定：所有 `make` 目标都用普通用户执行，不要 `sudo make ...`**：
+- 编译阶段（cargo/rustup、cmake、devkitA64）使用当前用户的环境与缓存；
+- `make install` 只会在写入 `$(PREFIX)`（默认 `/usr/local`，不可写时）自动调用 `sudo`，
+  不会让 Rust 构建变成 root 属主；
+- `make switch-portlibs` 同理：构建在当前用户下完成，仅在往 `/opt/devkitpro/portlibs/switch`
+  安装时自动 `sudo`（因此不要用 `sudo make switch-portlibs` 整体运行）；
+- 想完全不用 sudo 时可用 `make install DESTDIR=/tmp/stage` 或 `PREFIX=$HOME/.local`，或设
+  `VN_NO_SUDO=1` 让 portlibs 只落到 stage 目录。
 
 - `install` 会把六个 `lib*_kernel.so` 以及 `yu-cli`、`siglus_engine`、`artemis-linux` 一并放进
   `/usr/local/lib/vn-kernel/`，包装库按自身所在目录找到对应运行程序。

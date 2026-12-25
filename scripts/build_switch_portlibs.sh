@@ -4,7 +4,9 @@
 # 先决条件：
 #   1. devkitPro switch-dev + dkp-pacman 官方 portlibs（见 frontend/switch/README.md）
 #   2. docker（仅在构建 mesa-switch NVK 时需要）；meson/ninja/flex/bison/python3（OpenGL）
-#   3. 可写 /opt/devkitpro/portlibs/switch，或使用 sudo 运行本脚本（或设 VN_NO_SUDO=1 只做 stage）
+#   3. 写入 /opt/devkitpro/portlibs/switch 需要 root：脚本仅在安装阶段自动调用 sudo，
+#      请勿用 `sudo make switch-portlibs` / `sudo bash 本脚本` 整体运行（会找不到当前用户的 cargo/构建缓存，
+#      并把用户目录下的编译产物变成 root 属主）。也可设 VN_NO_SUDO=1 只做 stage。
 #
 # 自编库来源与 pin：
 #   SDL3        pdapandapda/SDL3-Switch  feat/switch-vulkan-wsi @ b19c1ad
@@ -21,6 +23,14 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
+
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    echo "[switch-portlibs] 请勿用 sudo 运行本目标：脚本会在安装阶段自动 sudo。" >&2
+    echo "[switch-portlibs] 请以普通用户 ${SUDO_USER} 直接执行: make switch-portlibs" >&2
+    echo "[switch-portlibs] （若只需跳过安装，可设 VN_NO_SUDO=1）" >&2
+    exit 1
+fi
+
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 PREFIX="${PREFIX:-$DEVKITPRO/portlibs/switch}"
 DEPS="${VN_SWITCH_DEPS:-$HOME/switch-portlibs}"
@@ -42,13 +52,20 @@ git_clone_at https://github.com/libsdl-org/SDL_image.git "$DEPS/SDL_image" d78dd
 
 install_stage() {
     local src="$1"
-    if [ -w "$PREFIX" ] || [ "${VN_NO_SUDO:-0}" = "1" ]; then
+    if [ "${VN_NO_SUDO:-0}" = "1" ] || [ "$(id -u)" -eq 0 ]; then
         mkdir -p "$PREFIX"
         cp -a "$src"/. "$PREFIX"/
-    else
-        sudo mkdir -p "$PREFIX"
-        sudo cp -a "$src"/. "$PREFIX"/
+        return
     fi
+    # 不能只看 PREFIX 目录是否可写：目录可能被 chown 成用户，但里面已有 root 属主的
+    # dkp-pacman 文件（如 libSDL3.a / pkgconfig/*.pc），普通 cp 会 Permission denied。
+    # 先尝试普通用户安装；只要有任何文件写不进去，就整体改用 sudo 重装一遍（凭据缓存，提示一次）。
+    if mkdir -p "$PREFIX" 2>/dev/null && cp -a "$src"/. "$PREFIX"/ 2>/dev/null; then
+        return
+    fi
+    echo "[sudo] 安装 $(basename "$src") -> $PREFIX"
+    sudo mkdir -p "$PREFIX"
+    sudo cp -a "$src"/. "$PREFIX"/
 }
 
 build_sdl3() {

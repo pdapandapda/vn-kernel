@@ -10,6 +10,12 @@
 #   make artemis    只构建 build/lib/libartemis_kernel.so + artemis-linux（C++）
 #   make install    安装 vnrun 到 $(BINDIR)，内核库/运行程序到 $(VN_LIBDIR)
 #   make clean      清理构建产物
+#
+# 权限约定：所有目标一律以【普通用户】执行，不要 sudo make ...。
+#   - 编译步骤（cargo/rustup/rustc、cmake、devkitA64）使用当前用户环境；
+#   - 只有写入系统目录的安装步骤（install 写 $(PREFIX)，switch-portlibs 写
+#     /opt/devkitpro/portlibs/switch）会由脚本自动调用 sudo。
+#   - 若 PREFIX/DESTDIR 已可写，则完全不会调用 sudo；也可设 VN_NO_SUDO=1 只做 stage。
 
 ROOT      := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 BUILD     := $(ROOT)/build
@@ -18,6 +24,14 @@ BINDIR    := $(BUILD)/bin
 JOBS      ?= $(shell nproc)
 PREFIX    ?= /usr/local
 VN_LIBDIR ?= $(PREFIX)/lib/vn-kernel
+
+# 仅当目标安装根目录不可写且当前不是 root 时，才给 install/uninstall 命令加 sudo。
+# 通过向上查找已存在的父目录判断可写性，因此 `make install DESTDIR=/tmp/x` 不会误触发 sudo。
+VN_SUDO := $(shell d="$(DESTDIR)$(PREFIX)"; while [ ! -e "$$d" ] && [ "$$d" != "/" ]; do d=$$(dirname "$$d"); done; if [ "$$(id -u)" -ne 0 ] && [ ! -w "$$d" ]; then echo sudo; fi)
+
+ifeq ($(shell id -u),0)
+$(warning [vn-kernel] 检测到以 root 运行 make：请改用普通用户执行；make install / make switch-portlibs 会自动在写系统目录时调用 sudo。)
+endif
 
 KRKR_DIR   := $(ROOT)/kernels/krkr
 YURIS_DIR  := $(ROOT)/kernels/yuris
@@ -128,24 +142,25 @@ sync-upstream:
 	bash $(ROOT)/scripts/sync_upstream.sh $(CHANNELS)
 
 # ---------------- install / clean ----------------
+# install 先以普通用户完成 all 构建，随后仅安装命令按需 sudo。
 install: all
-	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(VN_LIBDIR)"
-	install -m 755 $(BINDIR)/vnrun "$(DESTDIR)$(PREFIX)/bin/vnrun"
-	install -m 755 $(BINDIR)/vnrun-debug "$(DESTDIR)$(PREFIX)/bin/vnrun-debug"
-	install -d "$(DESTDIR)$(PREFIX)/bin/Res"
-	install -m 644 $(KRKR_DIR)/Res/* "$(DESTDIR)$(PREFIX)/bin/Res/"
-	install -m 755 $(LIBDIR)/liblune_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
-	install -m 755 $(LIBDIR)/libadvhd_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
-	install -m 755 $(LIBDIR)/libkrkr_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
-	install -m 755 $(LIBDIR)/libyuris_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
-	install -m 755 $(LIBDIR)/libsiglus_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
-	install -m 755 $(LIBDIR)/libartemis_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
-	install -m 755 $(LIBDIR)/yu-cli "$(DESTDIR)$(VN_LIBDIR)/yu-cli"
-	install -m 755 $(LIBDIR)/siglus_engine "$(DESTDIR)$(VN_LIBDIR)/siglus_engine"
-	install -m 755 $(LIBDIR)/artemis-linux "$(DESTDIR)$(VN_LIBDIR)/artemis-linux"
+	$(VN_SUDO) install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(VN_LIBDIR)"
+	$(VN_SUDO) install -m 755 $(BINDIR)/vnrun "$(DESTDIR)$(PREFIX)/bin/vnrun"
+	$(VN_SUDO) install -m 755 $(BINDIR)/vnrun-debug "$(DESTDIR)$(PREFIX)/bin/vnrun-debug"
+	$(VN_SUDO) install -d "$(DESTDIR)$(PREFIX)/bin/Res"
+	$(VN_SUDO) install -m 644 $(KRKR_DIR)/Res/* "$(DESTDIR)$(PREFIX)/bin/Res/"
+	$(VN_SUDO) install -m 755 $(LIBDIR)/liblune_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
+	$(VN_SUDO) install -m 755 $(LIBDIR)/libadvhd_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
+	$(VN_SUDO) install -m 755 $(LIBDIR)/libkrkr_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
+	$(VN_SUDO) install -m 755 $(LIBDIR)/libyuris_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
+	$(VN_SUDO) install -m 755 $(LIBDIR)/libsiglus_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
+	$(VN_SUDO) install -m 755 $(LIBDIR)/libartemis_kernel.so "$(DESTDIR)$(VN_LIBDIR)/"
+	$(VN_SUDO) install -m 755 $(LIBDIR)/yu-cli "$(DESTDIR)$(VN_LIBDIR)/yu-cli"
+	$(VN_SUDO) install -m 755 $(LIBDIR)/siglus_engine "$(DESTDIR)$(VN_LIBDIR)/siglus_engine"
+	$(VN_SUDO) install -m 755 $(LIBDIR)/artemis-linux "$(DESTDIR)$(VN_LIBDIR)/artemis-linux"
 
 uninstall:
-	rm -f "$(DESTDIR)$(PREFIX)/bin/vnrun" "$(DESTDIR)$(PREFIX)/bin/vnrun-debug" \
+	$(VN_SUDO) rm -f "$(DESTDIR)$(PREFIX)/bin/vnrun" "$(DESTDIR)$(PREFIX)/bin/vnrun-debug" \
 	      "$(DESTDIR)$(VN_LIBDIR)/liblune_kernel.so" \
 	      "$(DESTDIR)$(VN_LIBDIR)/libadvhd_kernel.so" \
 	      "$(DESTDIR)$(VN_LIBDIR)/libkrkr_kernel.so" \

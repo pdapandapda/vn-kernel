@@ -64,6 +64,8 @@ NRO 地址空间后继续运行，表现为退出瞬间“由于发生错误，�
      switch-zstd switch-zlib switch-bzip2 switch-dav1d` 等。
    - 无官方包的自编库可一键源码构建/安装：
      `make switch-portlibs`（`scripts/build_switch_portlibs.sh`，可用 `SKIP_MESA=1` 跳过 Docker 的 mesa）：
+     **用普通用户执行，不要 `sudo make switch-portlibs`**——脚本在 `$HOME/switch-portlibs` 以当前用户编译，
+     仅往 `/opt/devkitpro/portlibs/switch` 安装时自动调用 `sudo`（`VN_NO_SUDO=1` 则只做 stage）：
      - SDL3：`pdapandapda/SDL3-Switch` 分支 `feat/switch-vulkan-wsi` @ `b19c1ad`（上游 `SnepOMatic/develop/switch-sdl-3.4.0` + Switch Vulkan WSI `VK_NN_vi_surface`，静态库，启用 `SDL_VULKAN`/`SDL_RENDER_VULKAN`）
      - SDL3_ttf @ `878ed6c`、SDL3_image @ `d78dd65`（静态库）
      - mesa-switch：`pdapandapda/mesa-switch` 分支 `fix/switch-docker-nvk-rust-cross-rebased`
